@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// executable itself lives on a temporary mount), else the executable.
 fn target() -> Option<PathBuf> {
     #[cfg(all(unix, not(target_os = "macos")))]
-    if let Some(p) = crate::update::appimage_path() {
+    if let Some(p) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(p);
     }
     let exe = std::env::current_exe().ok()?;
@@ -306,13 +306,10 @@ fn cli_exe(target: &Path) -> PathBuf {
     target.to_path_buf()
 }
 
-/// Installs the command. On macOS, asks for an administrator password when
-/// `/usr/local/bin` isn't writable, unless `quiet` (first launch), which
-/// only does what needs no password. Blocks: call from a thread.
-pub fn install_cli(quiet: bool) -> Result<(), String> {
+/// Installs the command at the user's request. Call from a worker thread.
+pub fn install_cli() -> Result<(), String> {
     #[cfg(windows)]
     {
-        let _ = quiet;
         Err(tr("Comes with the installer (the .msi)").to_string())
     }
     #[cfg(unix)]
@@ -323,7 +320,7 @@ pub fn install_cli(quiet: bool) -> Result<(), String> {
         match direct {
             Ok(()) => Ok(()),
             #[cfg(target_os = "macos")]
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !quiet => {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 // the standard password prompt, with the paths as arguments
                 // so nothing needs quoting in the script
                 let script = "on run argv\ndo shell script \"mkdir -p /usr/local/bin && ln -s \" & quoted form of item 1 of argv & \" \" & quoted form of item 2 of argv with administrator privileges\nend run";
@@ -334,10 +331,7 @@ pub fn install_cli(quiet: bool) -> Result<(), String> {
                     Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
                 }
             }
-            Err(e) => {
-                let _ = quiet;
-                Err(e.to_string())
-            }
+            Err(e) => Err(e.to_string()),
         }
     }
 }
@@ -346,14 +340,6 @@ pub fn install_cli(quiet: bool) -> Result<(), String> {
 #[cfg(unix)]
 fn dev_build(t: &Path) -> bool {
     t.components().any(|c| c.as_os_str() == "target")
-}
-
-/// First launch: installs the command where no password is needed (not for
-/// development builds, see [`cli_status`]).
-pub fn install_cli_first_launch() {
-    if matches!(cli_status(), Cli::Missing(_)) {
-        std::thread::spawn(|| install_cli(true));
-    }
 }
 
 /// `~/.local/bin` isn't on every PATH: then the Settings screen says so.

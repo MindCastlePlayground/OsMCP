@@ -1,5 +1,5 @@
 <!--
-  Per-user MSI (no admin rights needed; lets the built-in updater replace the exe).
+  Per-user MSI (no admin rights needed).
   Build (WiX 5):  wix build packaging/windows/squirreldisk.wxs -arch x64
                   -d Version=2.0.1 -d ExePath=target\release\squirreldisk.exe
                   -d ComPath=squirreldisk.com -o SquirrelDisk-Windows.msi
@@ -19,8 +19,8 @@
 
     <Icon Id="AppIcon" SourceFile="assets\icon\SquirrelDisk.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
-    <Property Id="ARPURLINFOABOUT" Value="https://squirreldisk.com" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/adileo/squirreldisk/issues" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/CastleYu/squirreldisk" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/CastleYu/squirreldisk" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">

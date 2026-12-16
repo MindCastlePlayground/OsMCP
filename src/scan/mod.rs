@@ -1,8 +1,11 @@
 pub mod demo;
 pub mod local;
+pub(crate) mod offline;
 pub mod pathtree;
 pub mod platform;
 pub mod remote;
+
+pub use offline::ensure_local;
 
 use crate::tree::Tree;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

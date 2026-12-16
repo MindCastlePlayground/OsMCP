@@ -11,7 +11,7 @@ use std::time::Duration;
 /// In a folder of its own, closed to other users: the answers hold the names
 /// and sizes of this user's files.
 pub fn socket_path() -> Option<PathBuf> {
-    crate::settings::config_dir().map(|d| d.join("run").join("app.sock"))
+    crate::settings::local_config_path("run/app.sock")
 }
 
 /// The open app's answer to `request`, or None when no app answers or its

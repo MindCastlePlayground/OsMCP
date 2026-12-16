@@ -36,11 +36,11 @@ pub fn entry_info_path(md: &Metadata, path: &Path) -> EntryInfo {
     const RECALL_ON_DATA: u32 = 0x400000;
     let attrs = md.file_attributes();
     let len = md.len();
-    let alloc = if attrs & (OFFLINE | RECALL_ON_DATA) != 0 {
+    let alloc = if attrs & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA) != 0 {
         // Cloud placeholder (OneDrive, Dropbox, Google Drive…): data is online only.
         0
-    } else if attrs & (COMPRESSED | SPARSE | RECALL_ON_OPEN) != 0 {
-        // Compressed / sparse / partially hydrated files: ask NTFS.
+    } else if attrs & (COMPRESSED | SPARSE) != 0 {
+        // Compressed and sparse local files: ask NTFS.
         compressed_size(path).unwrap_or(len)
     } else {
         // Round up to the typical 4 KiB cluster; tiny files may live in the MFT.
@@ -83,6 +83,11 @@ pub fn info(md: &Metadata, path: &Path) -> EntryInfo {
 }
 
 pub fn device_of(path: &Path) -> Option<u64> {
+    let path = super::offline::Boundary::new().ok()?.resolve(path).ok()?;
+    device_of_unchecked(&path)
+}
+
+pub(crate) fn device_of_unchecked(path: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -135,6 +140,11 @@ pub fn skip_paths(root: &Path) -> Vec<std::path::PathBuf> {
 
 /// Size of the whole volume containing `path`: (total, available).
 pub fn volume_space(path: &Path) -> Option<(u64, u64)> {
+    let path = super::offline::Boundary::new().ok()?.resolve(path).ok()?;
+    volume_space_unchecked(&path)
+}
+
+fn volume_space_unchecked(path: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::ffi::CString;
@@ -169,6 +179,9 @@ pub fn volume_space(path: &Path) -> Option<(u64, u64)> {
 /// The parts of a volume's hidden space that can be named, as (name, bytes):
 /// space the volume reports as used, but which is not in its files.
 pub fn hidden_parts(root: &Path) -> Vec<(String, u64)> {
+    let Ok(boundary) = super::offline::Boundary::new() else { return Vec::new() };
+    let Ok(root) = boundary.resolve(root) else { return Vec::new() };
+    let root = root.as_path();
     #[allow(unused_mut)]
     let mut parts: Vec<(String, u64)> = Vec::new();
     // APFS volumes share the space of their container: the other mounted
@@ -300,7 +313,7 @@ pub fn list_bulk(path: &Path) -> std::io::Result<Vec<RawEntry>> {
     const VLNK: u32 = 5;
 
     let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| std::io::ErrorKind::InvalidInput)?;
-    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }

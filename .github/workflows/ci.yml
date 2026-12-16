@@ -19,9 +19,19 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev
-      - run: cargo test --release
-      - run: cargo build --release --no-default-features
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev strace
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release --no-default-features
+      - if: runner.os == 'Linux'
+        name: Check local scan network calls
+        run: |
+          strace -qq -f -e trace=network,execve -o "$RUNNER_TEMP/scan.trace" \
+            target/release/squirreldisk scan src --fresh --json > "$RUNNER_TEMP/scan.json"
+          grep -q '"name": "ui"' "$RUNNER_TEMP/scan.json"
+          if grep -E 'AF_INET|execve\("([^"]*/)?(ssh|rclone|wget|curl)"' "$RUNNER_TEMP/scan.trace"; then
+            echo "Unexpected networking during a local scan"
+            exit 1
+          fi
       # Windows: the `squirreldisk` command goes through squirreldisk.com, a
       # console shim that runs the GUI exe with the terminal's handles; check
       # its output does come through, and that the installer still builds.

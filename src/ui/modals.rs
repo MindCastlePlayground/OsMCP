@@ -8,7 +8,6 @@ use crate::i18n::{tr, tr_phase, tr_reason, trf};
 use crate::safety::Verdict;
 use crate::sound::Sfx;
 use crate::tree::fmt_size;
-use crate::update::State as UpState;
 use eframe::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use std::f32::consts::TAU;
 use std::sync::atomic::Ordering;
@@ -88,7 +87,6 @@ impl App {
             Modal::Deleting { session, finished_at } => self.deleting_modal(ctx, session, finished_at),
             Modal::Error { title: t, message } => self.error_modal(ctx, t, message),
             Modal::SshAuth { host, path, secret, retry } => self.ssh_auth_modal(ctx, host, path, secret, retry),
-            Modal::Update { scroll, content_h } => self.update_modal(ctx, scroll, content_h),
             Modal::DupesConfirm { ack, permanent } => self.dupes_confirm_modal(ctx, ack, permanent),
             Modal::DupesRemoving { finished_at } => self.dupes_removing_modal(ctx, finished_at),
         };
@@ -157,116 +155,6 @@ impl App {
         }
     }
 
-    /// A newer version: what is new in it, and update or restart now, or later.
-    fn update_modal(&mut self, ctx: &egui::Context, mut scroll: f32, mut content_h: f32) -> Option<Modal> {
-        use crate::update::{Note, State as UpState};
-        let theme = self.theme.clone();
-        let state = self.updater.state();
-        let release = self.updater.latest.lock().unwrap().clone()?;
-        let (action, sub, enabled) = match &state {
-            UpState::Ready(_) if self.update_restart => {
-                crate::update::restart();
-                return None;
-            }
-            UpState::Ready(v) => (tr("Restart now").to_string(), Some(trf("{version} is ready — restart to update", &[("version", v)])), true),
-            UpState::Available(_) => (tr("Update now").to_string(), None, true),
-            UpState::Downloading => {
-                let d = self.updater.downloaded.load(Ordering::Relaxed);
-                let total = self.updater.total.load(Ordering::Relaxed).max(1);
-                (trf("Downloading {percent}%", &[("percent", &(d * 100 / total))]), Some(tr("Downloading update…").to_string()), false)
-            }
-            // the update failed or went away: the ribbon and Settings say so
-            _ => return None,
-        };
-        let lines = crate::update::notes(&release.notes);
-        let head = if sub.is_some() { 92.0 } else { 70.0 };
-        let (mut later, mut go) = (false, false);
-        let size = Vec2::new(560.0, (head + content_h + 78.0).clamp(230.0, 640.0));
-        let bd = modal_frame(ctx, self.modal_opened, size, &theme, |ui, card| {
-            title(ui, card, &trf("Version {version} is available", &[("version", &release.version)]), sub.as_deref(), &theme);
-            let (x0, w) = (card.left() + 28.0, card.width() - 56.0);
-            // Scrollable middle: title and buttons stay put.
-            let body = Rect::from_min_max(Pos2::new(card.left(), card.top() + head), Pos2::new(card.right(), card.bottom() - 70.0));
-            if ui.rect_contains_pointer(body) {
-                scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-            }
-            scroll = scroll.clamp(0.0, (content_h - body.height()).max(0.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                ui.set_clip_rect(body.intersect(ui.clip_rect()));
-                let top = body.top() + 4.0 - scroll;
-                let mut y = top;
-                let p = ui.painter().clone();
-                p.text(Pos2::new(x0, y), Align2::LEFT_TOP, tr("WHAT'S NEW"), bold(11.0), theme.text_faint);
-                y += 24.0;
-                for line in &lines {
-                    match line {
-                        Note::Heading(h) => {
-                            y += 6.0;
-                            y += wrapped(ui, Pos2::new(x0, y), w, h, bold(13.5), theme.text) + 8.0;
-                        }
-                        Note::Text(t) => y += wrapped(ui, Pos2::new(x0, y), w, t, font(13.0), theme.text_dim) + 8.0,
-                        Note::Bullet(lead, rest) => {
-                            p.circle_filled(Pos2::new(x0 + 5.0, y + 8.5), 2.2, theme.text_faint);
-                            let mut job = egui::text::LayoutJob::default();
-                            job.wrap.max_width = w - 18.0;
-                            if !lead.is_empty() {
-                                job.append(lead, 0.0, egui::TextFormat { font_id: bold(13.0), color: theme.text, ..Default::default() });
-                            }
-                            let rest = if lead.is_empty() { rest.clone() } else { format!(" {rest}") };
-                            job.append(&rest, 0.0, egui::TextFormat { font_id: font(13.0), color: theme.text_dim, ..Default::default() });
-                            let g = p.layout_job(job);
-                            y += g.size().y + 8.0;
-                            p.galley(Pos2::new(x0 + 18.0, y - g.size().y - 8.0), g, theme.text_dim);
-                        }
-                    }
-                }
-                content_h = y - top + 8.0;
-            });
-            // scrollbar, when the notes are longer than the window
-            let max_scroll = (content_h - body.height()).max(0.0);
-            if max_scroll > 0.0 {
-                let track = Rect::from_min_max(Pos2::new(card.right() - 11.0, body.top() + 4.0), Pos2::new(card.right() - 6.0, body.bottom() - 4.0));
-                let thumb_h = (track.height() * body.height() / content_h).max(28.0);
-                let t = scroll / max_scroll;
-                let thumb = Rect::from_min_size(Pos2::new(track.left(), track.top() + (track.height() - thumb_h) * t), Vec2::new(track.width(), thumb_h));
-                let resp = ui.interact(thumb.expand2(Vec2::new(4.0, 0.0)), Id::new("update-scroll"), Sense::drag());
-                if resp.dragged() {
-                    scroll = (scroll + resp.drag_delta().y * max_scroll / (track.height() - thumb_h).max(1.0)).clamp(0.0, max_scroll);
-                }
-                let h = ui.ctx().animate_bool_with_time(Id::new("update-scroll-h"), resp.hovered() || resp.dragged(), 0.1);
-                let p = ui.painter();
-                p.rect_filled(track, widgets::cr(3.0), with_alpha(theme.stroke, 0.35));
-                p.rect_filled(thumb, widgets::cr(3.0), lerp_color(with_alpha(theme.text_faint, 0.8), theme.text_dim, h));
-            }
-            let p = ui.painter();
-            p.line_segment([Pos2::new(x0, body.bottom() + 4.0), Pos2::new(x0 + w, body.bottom() + 4.0)], Stroke::new(1.0, with_alpha(theme.stroke, 0.7)));
-            let width = |label: &str| p.layout_no_wrap(label.to_string(), bold(13.0), theme.text).size().x + 40.0;
-            let (wa, wl) = (width(&action).max(120.0), width(tr("Later")).max(90.0));
-            let ra = Rect::from_min_size(Pos2::new(card.right() - 28.0 - wa, card.bottom() - 54.0), Vec2::new(wa, 36.0));
-            let rl = Rect::from_min_size(Pos2::new(ra.left() - 10.0 - wl, ra.top()), Vec2::new(wl, 36.0));
-            mark("update-later", rl);
-            mark("update-go", ra);
-            later = widgets::button(ui, rl, Id::new("update-later"), tr("Later"), None, BtnStyle::Subtle, &theme).clicked();
-            go = widgets::button_ex(ui, ra, Id::new("update-go"), &action, None, BtnStyle::Primary, &theme, enabled).clicked();
-        });
-        if go {
-            match state {
-                UpState::Ready(_) => crate::update::restart(),
-                UpState::Available(r) => {
-                    self.update_restart = true;
-                    self.updater.install(r, ctx.clone());
-                }
-                _ => {}
-            }
-        }
-        if later || bd {
-            // the ribbon stays; an update already started goes on in the background
-            self.update_restart = false;
-            return None;
-        }
-        Some(Modal::Update { scroll, content_h })
-    }
-
     fn error_modal(&mut self, ctx: &egui::Context, t: String, message: String) -> Option<Modal> {
         let theme = self.theme.clone();
         let mut close = false;
@@ -285,8 +173,6 @@ impl App {
         let mut close = false;
         let mut new_theme: Option<String> = None;
         let mut s = self.settings.clone();
-        let upd = self.updater.state();
-        let mut check_now = false;
         let gl_error = self.gl_error.clone();
         let mut picker = self.lang_picker;
         let mut lang_btn = Rect::NOTHING;
@@ -359,14 +245,10 @@ impl App {
                 }
                 y += 50.0;
 
-                let rows: [(&str, &str, u8); 7] = [
+                let rows: [(&str, &str, u8); 3] = [
                     (tr("Sound effects"), tr("Plops, crunches and a little fanfare"), 0),
                     (tr("Shader effects"), tr("GPU-rendered, anti-aliased segments (turn off on very old GPUs)"), 1),
                     (tr("Watch for changes"), tr("Update the chart when files change on disk"), 2),
-                    (tr("Check for updates"), tr("Look for new releases on GitHub at launch"), 3),
-                (tr("Install updates automatically"), tr("Download new versions in the background and apply them on restart"), 6),
-                    (tr("Personalized sponsors"), tr("Picked on this computer from disk categories; nothing about you is sent"), 4),
-                    (tr("Anonymous sponsor stats"), tr("Daily view totals and click counts, with no ID of any kind"), 5),
                 ];
                 for (label, sub, k) in rows {
                     let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 44.0));
@@ -377,24 +259,11 @@ impl App {
                     let v = match k {
                         0 => &mut s.sound,
                         1 => &mut s.shader_fx,
-                        2 => &mut s.watch_fs,
-                        3 => &mut s.auto_update,
-                        4 => &mut s.personalized_sponsors,
-                    6 => &mut s.auto_install,
-                        _ => &mut s.sponsor_measurement,
+                        _ => &mut s.watch_fs,
                     };
                     widgets::toggle(ui, tgl, Id::new(("set-toggle", k)), v, &theme);
                     y += 46.0;
                 }
-                // Transparency: exactly what the sponsor feature knows, all local.
-                let sig = self.sponsors.signals();
-                let mut known: Vec<&str> = sig.interests.iter().map(|i| i.label()).collect();
-                known.sort();
-                let interests = if !s.personalized_sponsors { tr("off").to_string() } else if known.is_empty() { tr("none yet").to_string() } else { known.join(", ") };
-                let local = trf("Known only on this device: {interests}  ·  views waiting to be reported: {views}", &[("interests", &interests), ("views", &self.sponsors.pending_views())]);
-                let local = widgets::truncate(ui.painter(), &local, &font(11.0), w);
-                ui.painter().text(Pos2::new(x0, y + 4.0), Align2::LEFT_CENTER, local, font(11.0), theme.text_faint);
-                y += 22.0;
                 let p = ui.painter();
                 p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Chart depth"), bold(13.5), theme.text);
                 p.text(Pos2::new(x0, y + 30.0), Align2::LEFT_CENTER, trf("{rings} rings — fewer is faster on old machines", &[("rings", &s.rings)]), font(11.5), theme.text_dim);
@@ -422,7 +291,9 @@ impl App {
                 let status = super::integration::cli_status();
                 let installing = self.cli_job.is_some();
                 let sub = match &status {
-                    Cli::Installed(link) if !cfg!(target_os = "linux") || super::integration::cli_on_path(link) => trf("Type {command} in a terminal", &[("command", &"squirreldisk scan <folder>")]),
+                    // A different installation may already own the command on PATH.
+                    Cli::Installed(link) if cfg!(windows) => link.display().to_string(),
+                    Cli::Installed(link) if super::integration::cli_on_path(link) => trf("Type {command} in a terminal", &[("command", &"squirreldisk scan <folder>")]),
                     Cli::Installed(link) => trf("Linked at {path}, but that folder isn't on your PATH", &[("path", &link.display())]),
                     Cli::Missing(_) => trf("Scan folders from a terminal, without the window: {command}", &[("command", &"squirreldisk scan <folder>")]),
                     Cli::Taken(link) => trf("{path} already belongs to another program", &[("path", &link.display())]),
@@ -440,7 +311,7 @@ impl App {
                         let job = Arc::new(Mutex::new(None));
                         let (slot, ctx) = (job.clone(), ui.ctx().clone());
                         std::thread::spawn(move || {
-                            *slot.lock().unwrap() = Some(super::integration::install_cli(false));
+                            *slot.lock().unwrap() = Some(super::integration::install_cli());
                             ctx.request_repaint();
                         });
                         self.cli_job = Some(job);
@@ -480,25 +351,12 @@ impl App {
             let y = card.bottom() - 62.0;
             let p = ui.painter();
             p.line_segment([Pos2::new(x0, y), Pos2::new(x0 + w, y)], Stroke::new(1.0, with_alpha(theme.stroke, 0.7)));
-            let status = match &upd {
-                UpState::Idle => "".to_string(),
-                UpState::Checking => tr("Checking…").to_string(),
-                UpState::UpToDate => tr("You're up to date").to_string(),
-                UpState::Available(r) => trf("Version {version} is available", &[("version", &r.version)]),
-                UpState::Downloading => tr("Downloading update…").to_string(),
-                UpState::Ready(v) => trf("{version} is ready — restart to update", &[("version", v)]),
-                UpState::Failed(e) => trf("Update check failed: {error}", &[("error", e)]),
-            };
-            let mut line = format!("SquirrelDisk {}  ·  {}", env!("CARGO_PKG_VERSION"), status);
+            let mut line = format!("SquirrelDisk Local {}", env!("CARGO_PKG_VERSION"));
             if let Some(e) = &gl_error {
                 line = format!("{line}  ·  {}", trf("CPU renderer ({reason})", &[("reason", e)]));
             }
-            // the button grows with its (translated) label
-            let bw = (p.layout_no_wrap(tr("Check for updates").to_string(), bold(13.0), theme.text).size().x + 52.0).clamp(160.0, w * 0.55);
-            let line = widgets::truncate(p, &line, &font(12.0), w - bw - 12.0);
+            let line = widgets::truncate(p, &line, &font(12.0), w);
             p.text(Pos2::new(x0, y + 26.0), Align2::LEFT_CENTER, line, font(12.0), theme.text_dim);
-            let b = Rect::from_min_size(Pos2::new(x0 + w - bw, y + 10.0), Vec2::new(bw, 32.0));
-            check_now = widgets::button(ui, b, Id::new("check-upd"), tr("Check for updates"), Some(Icon::Refresh), BtnStyle::Subtle, &theme).clicked();
             if picker {
                 // grid of languages drawn over the settings card
                 let cols = 3;
@@ -545,9 +403,6 @@ impl App {
                 }
             }
         });
-        if check_now {
-            self.updater.check(ctx.clone());
-        }
         if picker != self.lang_picker {
             // native names need every script's font while the picker is open
             crate::ui::app::install_fonts(ctx, crate::i18n::current(), picker);
@@ -584,9 +439,6 @@ impl App {
             if let Err(e) = done {
                 self.toasts.push(trf("Couldn't install the command: {error}", &[("error", &e)]), self.theme.danger);
             }
-        }
-        if !s.personalized_sponsors && self.settings.personalized_sponsors {
-            self.sponsors.forget_interests();
         }
         let changed = serde_json::to_string(&s).ok() != serde_json::to_string(&self.settings).ok();
         self.settings = s;
@@ -649,7 +501,7 @@ impl App {
                 ui,
                 Pos2::new(x0, y),
                 w,
-                tr("SquirrelDisk installs a tiny agent in ~/.cache/squirreldisk on the server when possible, otherwise it uses find or du. If your key has a passphrase, you'll be asked for it."),
+                tr("SquirrelDisk uses an existing agent in ~/.cache/squirreldisk, or find or du. If your key has a passphrase, you'll be asked for it."),
                 font(11.5),
                 theme.text_faint,
             );
@@ -687,7 +539,14 @@ impl App {
         let theme = self.theme.clone();
         let Some(s) = self.sessions.get(session) else { return None };
         let local = s.source().is_local();
-        let has_rclone = matches!(*self.rclone.lock().unwrap(), super::app::RcloneState::Ready(_));
+        if mode == 3 {
+            self.load_rclone_if_needed(ctx);
+        }
+        let (can_select_cloud, cloud_ready) = match *self.rclone.lock().unwrap() {
+            super::app::RcloneState::Ready(_) => (true, true),
+            super::app::RcloneState::Missing => (false, false),
+            _ => (true, false),
+        };
         let ok_items: Vec<&super::app::DeleteItem> = items.iter().filter(|i| !i.verdict.is_forbidden()).collect();
         let total: u64 = ok_items.iter().map(|i| i.size).sum();
         let caution = items.iter().any(|i| matches!(i.verdict, Verdict::Caution(_)));
@@ -734,7 +593,7 @@ impl App {
                 (tr("Move to Trash"), tr("Recoverable from the system trash"), Icon::Trash, local),
                 (tr("Delete permanently"), tr("Frees space now, no undo"), Icon::Bolt, true),
                 (tr("Back up, then delete"), tr("Copy to a folder (e.g. external disk)"), Icon::External, true),
-                (tr("Cloud backup, then delete"), if has_rclone { tr("Upload with rclone first") } else { tr("Needs rclone") }, Icon::Cloud, local && has_rclone),
+                (tr("Cloud backup, then delete"), if can_select_cloud { tr("Upload with rclone first") } else { tr("Needs rclone") }, Icon::Cloud, local && can_select_cloud),
             ];
             for (k, (tt, sub, icon, en)) in modes.iter().enumerate() {
                 let r = Rect::from_min_size(Pos2::new(x0 + (k % 2) as f32 * (cw + gap), y + (k / 2) as f32 * 62.0), Vec2::new(cw, 54.0));
@@ -769,7 +628,7 @@ impl App {
             }
             let backup_ok = match mode {
                 2 => !backup_folder.trim().is_empty() && std::path::Path::new(backup_folder.trim()).is_dir(),
-                3 => backup_remote.contains(':'),
+                3 => cloud_ready && backup_remote.contains(':'),
                 _ => true,
             };
             let enabled = !ok_items.is_empty() && backup_ok && (!caution || ack);

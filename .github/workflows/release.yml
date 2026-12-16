@@ -33,9 +33,6 @@ jobs:
           codesign --force --deep -s - dist/SquirrelDisk.app
           python3 -m venv .venv && .venv/bin/pip install --quiet dmgbuild
           .venv/bin/dmgbuild -s packaging/macos/dmg-settings.py -D app=dist/SquirrelDisk.app SquirrelDisk SquirrelDisk-macOS.dmg
-          # raw binaries used by the in-app updater
-          cp target/aarch64-apple-darwin/release/squirreldisk squirreldisk-aarch64-apple-darwin
-          cp target/x86_64-apple-darwin/release/squirreldisk squirreldisk-x86_64-apple-darwin
       - name: Build agents
         run: |
           cargo build --release --no-default-features --target aarch64-apple-darwin
@@ -52,8 +49,6 @@ jobs:
           body_path: .github/release-notes.md
           files: |
             SquirrelDisk-macOS.dmg
-            squirreldisk-aarch64-apple-darwin
-            squirreldisk-x86_64-apple-darwin
             squirreldisk-agent-aarch64-apple-darwin
             squirreldisk-agent-x86_64-apple-darwin
 
@@ -114,7 +109,6 @@ jobs:
           tar -C pkg -czf SquirrelDisk-Linux-x86_64.tar.gz SquirrelDisk
       - name: Build AppImage
         run: |
-          sudo apt-get install -y zsync
           wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool
           chmod +x appimagetool
           mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
@@ -134,9 +128,7 @@ jobs:
           cp assets/icon/icon-256.png AppDir/squirreldisk.png
           cp assets/icon/icon-256.png AppDir/usr/share/icons/hicolor/256x256/apps/squirreldisk.png
           cp assets/icon/icon-256.png AppDir/.DirIcon
-          # update info lets AppImageUpdate / Gear Lever update it in place
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool \
-            -u "gh-releases-zsync|adileo|squirreldisk|latest|SquirrelDisk-x86_64.AppImage.zsync" \
             AppDir SquirrelDisk-x86_64.AppImage
           # smoke test: the bundled binary starts
           APPIMAGE_EXTRACT_AND_RUN=1 ./SquirrelDisk-x86_64.AppImage --version
@@ -146,7 +138,6 @@ jobs:
           name: linux
           path: |
             SquirrelDisk-x86_64.AppImage
-            SquirrelDisk-x86_64.AppImage.zsync
       - name: Build agents (static, musl)
         run: |
           pip install ziglang
@@ -161,7 +152,6 @@ jobs:
           body_path: .github/release-notes.md
           files: |
             SquirrelDisk-x86_64.AppImage
-            SquirrelDisk-x86_64.AppImage.zsync
             SquirrelDisk-Linux-x86_64.tar.gz
             squirreldisk-x86_64-unknown-linux-gnu
             squirreldisk-agent-x86_64-unknown-linux-musl

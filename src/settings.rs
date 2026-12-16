@@ -19,8 +19,8 @@ pub fn portable_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("SQUIRRELDISK_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d));
     }
-    let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| std::env::current_exe().ok())?;
-    exe.parent().map(|d| d.join("portable")).filter(|d| d.is_dir())
+    let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| crate::scan::ensure_local(p).is_ok() && p.is_file()).or_else(|| std::env::current_exe().ok())?;
+    exe.parent().map(|d| d.join("portable")).filter(|d| crate::scan::ensure_local(d).is_ok() && d.is_dir())
 }
 
 pub fn config_dir() -> Option<PathBuf> {
@@ -29,19 +29,37 @@ pub fn config_dir() -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        home_dir().map(|h| h.join("Library/Application Support/SquirrelDisk"))
+        home_dir().map(|h| h.join("Library/Application Support/SquirrelDisk Local"))
     }
     #[cfg(windows)]
     {
-        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("SquirrelDisk"))
+        std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("SquirrelDiskLocal"))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| home_dir().map(|h| h.join(".config")))
-            .map(|c| c.join("squirreldisk"))
+            .map(|c| c.join("squirreldisk-local"))
     }
+}
+
+/// A profile can live on a network share. Validate existing ancestors, even
+/// for files the application has yet to create, before reading or writing.
+pub fn local_config_path(name: &str) -> Option<PathBuf> {
+    let path = config_dir()?.join(name);
+    is_local_destination(&path).then_some(path)
+}
+
+pub fn is_local_destination(path: &std::path::Path) -> bool {
+    let Ok(boundary) = crate::scan::offline::Boundary::new() else { return false };
+    let Ok(path) = std::path::absolute(path) else { return false };
+    if path.components().any(|c| c == std::path::Component::ParentDir) {
+        return false;
+    }
+    // A missing component is safe only when its entire parent chain was
+    // validated. Permission failures and inaccessible mounts are not "missing".
+    boundary.resolve(&path).is_ok() || path.ancestors().any(|p| boundary.entry_missing(p))
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -53,9 +71,6 @@ pub struct Settings {
     pub sound: bool,
     pub volume: f32,
     pub shader_fx: bool,
-    pub auto_update: bool,
-    /// Download new versions in the background; they're applied on restart.
-    pub auto_install: bool,
     pub rings: usize,
     /// "sunburst" (default) or "treemap".
     pub chart_style: String,
@@ -63,15 +78,8 @@ pub struct Settings {
     pub ssh_history: Vec<String>,
     pub backup_folder: Option<String>,
     pub backup_remote: Option<String>,
-    pub skipped_version: Option<String>,
-    /// Choose sponsors from on-device signals (nothing is sent).
-    pub personalized_sponsors: bool,
-    /// Send anonymous daily view totals / count clicks.
-    pub sponsor_measurement: bool,
     /// "Scan with SquirrelDisk" in the file manager's menu for folders.
     pub folder_menu: bool,
-    /// The `squirreldisk` command was set up (or tried) at first launch.
-    pub cli_offered: bool,
 }
 
 impl Default for Settings {
@@ -82,26 +90,20 @@ impl Default for Settings {
             sound: false,
             volume: 0.6,
             shader_fx: true,
-            auto_update: true,
-            auto_install: true,
             rings: 6,
             chart_style: "sunburst".into(),
             watch_fs: true,
             ssh_history: Vec::new(),
             backup_folder: None,
             backup_remote: None,
-            skipped_version: None,
-            personalized_sponsors: true,
-            sponsor_measurement: true,
             folder_menu: false,
-            cli_offered: false,
         }
     }
 }
 
 impl Settings {
     fn path() -> Option<PathBuf> {
-        config_dir().map(|d| d.join("settings.json"))
+        local_config_path("settings.json")
     }
 
     pub fn load() -> Settings {

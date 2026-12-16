@@ -24,16 +24,9 @@ mod icon;
 #[cfg(feature = "gui")]
 mod sound;
 #[cfg(feature = "gui")]
-mod sponsor;
-#[cfg(feature = "gui")]
 mod ui;
 #[cfg(feature = "gui")]
-mod update;
-#[cfg(feature = "gui")]
 mod watch;
-
-/// GitHub repository used for releases, self-update and agent downloads.
-pub const GITHUB_REPO: &str = "adileo/squirreldisk";
 
 fn main() {
     // Invoked by ssh as SSH_ASKPASS helper: answer the prompt and leave.
@@ -67,7 +60,14 @@ fn main() {
     // Anything else opens the app, scanning the folder given if any (from a
     // terminal, the file manager's menu or `open --args`; macOS may add a
     // `-psn_…` argument, hence skipping flags).
-    let folder = args.iter().find(|a| !a.starts_with('-')).map(|a| cli::absolute(std::path::Path::new(a)));
+    let folder = args.iter().find(|a| !a.starts_with('-')).map(|a| {
+        let path = std::path::Path::new(a);
+        if let Err(error) = scan::ensure_local(path) {
+            eprintln!("squirreldisk: {error}");
+            std::process::exit(2);
+        }
+        cli::absolute(path)
+    });
     if let Some(f) = folder.as_ref().filter(|f| !f.is_dir()) {
         eprintln!("squirreldisk: {}: not a folder\n\n{}", f.display(), cli::USAGE);
         std::process::exit(2);
@@ -91,7 +91,7 @@ fn main() {
 /// before .EXE). The .exe is a GUI program, which terminals neither wait for
 /// nor show the output of; this console build runs it with the terminal's
 /// handles instead, waiting for it only for command-line work. All the logic
-/// stays in the .exe, which the updater keeps current.
+/// stays in the .exe.
 #[cfg(windows)]
 fn console_shim(args: &[String]) -> Option<i32> {
     use std::process::{Command, Stdio};
@@ -154,7 +154,7 @@ fn run_gui(folder: Option<std::path::PathBuf>) {
     use eframe::egui;
     let icon = app_icon();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("SquirrelDisk")
+        .with_title("SquirrelDisk Local")
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([860.0, 560.0])
         .with_drag_and_drop(true)

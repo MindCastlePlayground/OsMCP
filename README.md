@@ -1,181 +1,56 @@
-<p align="center">
-  <img src="assets/icon/icon-256.png" width="128" alt="SquirrelDisk logo">
-</p>
+# SquirrelDisk Local
 
-<h1 align="center">SquirrelDisk</h1>
+基于 [adileo/squirreldisk v2.6.1](https://github.com/adileo/squirreldisk/tree/d771c1034af4abf4d7567368a83e566156255111) 的个人维护版。保留旭日图、树状图、文件变更监视、重复文件查找和命令行扫描。上游发布的安装包不含本仓库的改动。
 
-<p align="center">
-  See what's using your disk space, and clean it up safely.<br>
-  For macOS, Windows and Linux. Free.
-</p>
+## 数据会去哪里
 
-<p align="center">
-  <a href="https://github.com/adileo/squirreldisk/releases/latest"><img src="https://img.shields.io/github/v/release/adileo/squirreldisk?color=%238e6bff&label=version&style=flat-square"></a>
-  <a href="https://github.com/adileo/squirreldisk/releases"><img src="https://img.shields.io/github/downloads/adileo/squirreldisk/total?color=%23ff7ec8&style=flat-square"></a>
-  <img src="https://img.shields.io/badge/built_with-Rust-dca282.svg?style=flat-square">
-  <a href="https://discord.gg/Xp8QtMM65w"><img src="https://img.shields.io/badge/Discord-%235865F2.svg?style=flat-square&logo=discord&logoColor=white"></a>
-</p>
+| 操作 | 数据流向 |
+| --- | --- |
+| 启动、停留在首页、扫描本地目录 | 根据系统提供的磁盘与文件元数据计算空间占用。应用没有广告目录、兴趣分类、曝光和点击上报、版本查询或自更新任务。 |
+| 本地查重 | 读取文件内容并在本机计算指纹。查重缓存保存在本地配置目录。 |
+| 命令行查询 | 默认向标准输出写入结果。Unix 平台可通过本机 Unix 套接字复用桌面版的扫描结果，`--fresh` 强制重新扫描。 |
+| 主动连接 SSH | 将命令和目标路径发往所选主机。使用已安装的助手或系统的 `find`、`du`，不会自动下载或上传程序。SSH 查重需要在服务器上预装匹配版本的 `~/.cache/squirreldisk/agent-2.6.1`。 |
+| 主动使用云盘 | 打开云盘功能后才探测 rclone。点击安装会下载 rclone。授权、列目录、云端查重和备份会与对应服务通信，云备份会上传选中的文件。 |
 
-> [!NOTE]
-> **SquirrelDisk 2 is here.** After a few quiet years, SquirrelDisk is back, rebuilt from the ground up by its original author in native Rust: faster, better looking, and with many long-standing bugs fixed on every platform. Completely free, and actively maintained here in this repository.
+本地扫描在读取前检查路径和挂载信息，拒绝识别出的网络共享和自动挂载，跳过遍历过程中遇到的链接、云端占位文件和部分无法确认的文件系统。Windows 会检查盘符映射和重解析点，Linux 读取内核挂载表，macOS 使用缓存的挂载信息并排除文件提供商目录。因此扫描结果可能不含这些位置的占用。
 
-<p align="center">
-  <img src="screenshots/hero.gif" alt="Scanning a disk and exploring the chart" width="860">
-</p>
+这些检查依赖操作系统提供的标记。被系统当作本地硬盘的远程块设备、扫描中途被替换的挂载、操作系统和第三方软件自身的同步行为，均超出应用能保证的范围。需要整机断网时，请在隔离网络的环境中运行。
 
-## Download
+## 构建与使用
 
-| Platform | Download |
-|----------|----------|
-| macOS (Apple silicon and Intel) | [SquirrelDisk-macOS.dmg](https://github.com/adileo/squirreldisk/releases/latest/download/SquirrelDisk-macOS.dmg) |
-| Windows 10 / 11 | [Installer (.msi)](https://github.com/adileo/squirreldisk/releases/latest/download/SquirrelDisk-Windows.msi) · [Portable (.exe)](https://github.com/adileo/squirreldisk/releases/latest/download/squirreldisk-x86_64-pc-windows-msvc.exe) |
-| Linux (x86_64) | [AppImage](https://github.com/adileo/squirreldisk/releases/latest/download/SquirrelDisk-x86_64.AppImage) · [Archive (.tar.gz)](https://github.com/adileo/squirreldisk/releases/latest/download/SquirrelDisk-Linux-x86_64.tar.gz) |
+安装稳定版 Rust。Debian 或 Ubuntu 的图形版还需 `libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev`。
 
-All builds are on the [releases page](https://github.com/adileo/squirreldisk/releases). SquirrelDisk updates itself when a new version comes out.
-
-<details>
-<summary>macOS says the app can't be opened</summary>
-
-SquirrelDisk is distributed outside the App Store, so macOS asks for confirmation the first time.
-
-1. Open SquirrelDisk once and close the warning.
-2. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to the SquirrelDisk message, then confirm.
-
-If macOS reports the app as damaged, run this in Terminal and open it again:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/SquirrelDisk.app
-```
-</details>
-
-<details>
-<summary>Windows shows "Windows protected your PC"</summary>
-
-Click **More info**, then **Run anyway**. For the portable `.exe` you can also right-click the file, choose **Properties**, tick **Unblock** and press **OK**.
-</details>
-
-<details>
-<summary>Portable mode (Windows and Linux)</summary>
-
-To keep everything on a USB stick or in a single folder, create an empty folder named `portable` next to the Windows `.exe`, the `.AppImage` file or the `squirreldisk` binary from the archive:
-
-```
-SquirrelDisk/
-├── squirreldisk-x86_64-pc-windows-msvc.exe
-└── portable/
+```sh
+git clone https://github.com/CastleYu/squirreldisk.git
+cd squirreldisk
+cargo build --release --locked
+cargo test --locked
 ```
 
-SquirrelDisk then keeps its settings there instead of in your user profile, along with the rclone it installs and your cloud accounts (`rclone.conf`). If you set `RCLONE_CONFIG` yourself, that file is used instead.
+Windows 桌面程序位于 `target\release\squirreldisk.exe`。在 PowerShell 里运行以下命令，可同时生成等待命令结束并显示输出的控制台入口。
 
-Self-update replaces the executable in place, so the folder must be writable.
-
-To use a specific folder instead, set the `SQUIRRELDISK_CONFIG_DIR` environment variable. It takes priority over the `portable` folder and works on macOS too.
-</details>
-
-## Features
-
-**The whole disk at a glance.** Every folder becomes a slice of a colourful sunburst, sized by the space it takes. The chart builds up live while the scan runs, so the big offenders show up in seconds.
-
-**Explore by clicking.** Click a slice to zoom in, click the centre to go back. Hover any slice and the side list shows what's inside, biggest first. Tiny files are grouped so the chart stays readable, and you can open any group to see everything in it.
-
-<p align="center"><img src="screenshots/explore.png" alt="Exploring a folder" width="820"></p>
-
-**Sunburst or treemap.** Prefer boxes to rings? Switch to the treemap in Settings: every folder becomes a box inside its parent, with names and sizes, and everything else works the same way.
-
-<p align="center"><img src="screenshots/treemap.gif" alt="Exploring a disk in the treemap view" width="860"></p>
-
-**Collect, then clean up.** Drag slices or list rows into the collector at the bottom. When you're ready, move everything to the Trash, delete it for good, or copy it to an external drive or to the cloud first. A progress view keeps you posted, with a little celebration at the end.
-
-<p align="center"><img src="screenshots/collect.gif" alt="Dragging folders into the collector and deleting them" width="860"></p>
-
-**Secure erase.** When you delete for good, you can have every file overwritten three times with zeros, ones and random data (DoD 5220.22-M) before it's removed.
-
-**Safe by design.** System folders, your home folder, whole drives and other essential locations are protected. App and settings folders ask for an extra confirmation before anything happens.
-
-**Accurate numbers.** SquirrelDisk shows the space files really take on disk. Files that live only in the cloud (iCloud, Dropbox, Google Drive, OneDrive) count as zero, and linked folders are counted once.
-
-**Always up to date.** Delete something in Finder, Explorer or your file manager and the chart updates on its own.
-
-**Servers and cloud storage too.** Scan any machine you can reach over SSH, or S3 buckets, Google Drive, Dropbox, FTP and many more cloud services through [rclone](https://rclone.org). No rclone yet? SquirrelDisk installs it with one click, and you can add, edit and remove your cloud accounts right from the app.
-
-**Right from your folders.** Turn on "Folder menu" in Settings and right-clicking a folder offers "Scan with SquirrelDisk": in Finder's Quick Actions on macOS, in Explorer on Windows (under "Show more options" on Windows 11), and in Dolphin, Nemo, Nautilus (Scripts) or any file manager's "Open with" on Linux.
-
-**From the terminal too.** `squirreldisk <folder>` opens the app on that folder, and `squirreldisk scan <folder>` prints the biggest items without opening a window, as a tree (`--depth`, `--top`) or as JSON (`--json`) for scripts. The Windows installer puts the command on your PATH; on macOS and Linux SquirrelDisk sets it up on first launch when it can, or from Settings → Command-line tool.
-
-```
-$ squirreldisk scan ~/Projects --depth 2 --top 3
-/Users/me/Projects  48.2 GB · 912,044 files · 3.1s
-
-  21.4 GB   44%  squirreldisk/
-  19.8 GB   41%  ├─ target/
-   1.2 GB    2%  ├─ node_modules/
-   402 MB    1%  └─ … 38 more
-  12.0 GB   25%  website/
-  …
+```powershell
+cargo build --release --locked --no-default-features --target-dir target-cli
+Copy-Item target-cli\release\squirreldisk.exe target\release\squirreldisk.com
+.\target\release\squirreldisk.com scan .\src --fresh --json
 ```
 
-**Light on your machine.** The app is about 8 MB, starts instantly, and maps millions of files with a small amount of memory. It runs smoothly on older computers too.
+Linux 和 macOS 可运行 `./target/release/squirreldisk` 打开界面，或用 `./target/release/squirreldisk scan ./src --fresh` 输出目录用量。仅需命令行时，加上 `--no-default-features` 构建即可。
 
-**Speaks your language.** SquirrelDisk is available in 25 languages, including English, 简体中文, हिन्दी, Español, Français, العربية, Português, Русский, Deutsch, 日本語, 한국어 and Italiano. It picks your system language automatically, and you can change it in Settings.
+首次构建可能联网下载依赖。程序本身不检查新版本。更新时请在本仓库拉取代码、重新构建并手动替换旧文件。
 
-**Make it yours.** Seven colour themes, optional sound effects, and an adjustable chart depth.
+## 配置与维护
 
-<p align="center"><img src="screenshots/themes.gif" alt="Switching colour themes" width="860"></p>
+个人版默认使用独立的本地配置目录，避免与上游安装版共享设置、查重缓存和进程通信。若同时安装了上游版，请使用个人版程序的完整路径启动，避免系统在 PATH 中找到旧程序。
 
-## Screenshots
+- Windows 使用 `%LOCALAPPDATA%\SquirrelDiskLocal`。
+- macOS 使用 `~/Library/Application Support/SquirrelDisk Local`。
+- Linux 使用 `$XDG_CONFIG_HOME/squirreldisk-local`，未设置时使用 `~/.config/squirreldisk-local`。
 
-<p align="center">
-  <img src="screenshots/home.png" alt="Home screen" width="420">
-  <img src="screenshots/overview.png" alt="Disk overview" width="420">
-  <img src="screenshots/delete.png" alt="Delete confirmation" width="420">
-  <img src="screenshots/theme-sunset.png" alt="Sunset theme" width="420">
-</p>
+可在可执行文件旁创建 `portable` 文件夹，或用 `SQUIRRELDISK_CONFIG_DIR` 指定本地配置目录。便携目录可能包含账号配置，请勿提交到仓库。系统右键菜单和命令行集成可在设置中手动启用。
 
-## Sponsors
+维护时请保留 `origin` 指向本仓库，`upstream` 指向 [adileo/squirreldisk](https://github.com/adileo/squirreldisk)。合并上游改动后重点检查启动任务、本地遍历、查重和打包脚本。Linux CI 使用 `strace` 检查命令行扫描是否出现 IPv4、IPv6 或外部网络工具调用。
 
-SquirrelDisk is free, and sponsors help keep it that way. Sponsors appear in a small banner inside the app. The banner is chosen on each user's computer, so personal data stays private.
+## 许可
 
-Interested? Head to [squirreldisk.com/sponsors](https://squirreldisk.com/sponsors).
-
-## Community
-
-- Chat with us on [Discord](https://discord.gg/Xp8QtMM65w)
-- Report bugs and suggest ideas in [issues](https://github.com/adileo/squirreldisk/issues)
-
-## Build from source
-
-With [Rust](https://rustup.rs) installed:
-
-```bash
-cargo run --release
-```
-
-On Linux you also need the ALSA, X11 and Wayland development packages (`libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev` on Debian and Ubuntu).
-
-## AI usage disclaimer
-
-SquirrelDisk is designed, written and maintained by one developer. I use AI tools as an assistant in a few specific areas, and I review every change myself:
-
-- **Translations.** AI helped me translate the app into 25 languages, which I couldn't have done on my own.
-- **Interface polish.** Fine-tuning animations and interactions, and building parts of the website.
-- **Issues and replies.** Phrasing answers more clearly in English, and in some routine cases posting them automatically. Either way, every reply goes through me.
-- **Chores.** Small refactors, build tweaks and similar mechanical changes.
-
-The core of SquirrelDisk 2 (the scanner, the chart and the cleanup logic) is my own from-scratch rewrite. Every release is reviewed and tested by hand on macOS, Windows and Linux before it ships.
-
-### AI-assisted contributions
-
-Often the most useful contribution isn't code. A bug report with logs, the steps to reproduce it and an example of what you see helps more than a feature implemented without discussion. For small fixes, open an issue instead of a pull request: it's usually quicker for me to fix it directly.
-
-Fully AI-generated pull requests are not welcome. Code written with the help of AI tools is fine, as long as you meet the same standard as everyone else:
-
-- **Say so** in the pull request if AI wrote a meaningful part of it.
-- **Show your testing.** Describe how you tested the change and on which systems.
-- **Attach screenshots or a short recording** for anything visible in the app, where possible.
-- **Be ready to explain your choices.** If asked, you should be able to justify the technical decisions in the code you submit.
-
-Pull requests that haven't been tested, or whose author can't explain them, may be closed. If in doubt just open an issue.
-
-## License
-
-[AGPL-3.0](LICENSE)
+保留上游的 [AGPL-3.0-only](LICENSE) 许可。本分支的隐私相关修改始于 2026-12-17。

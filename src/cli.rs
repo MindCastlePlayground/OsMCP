@@ -104,6 +104,10 @@ impl Options {
 }
 
 fn scan(mut o: Options) -> i32 {
+    if let Err(error) = crate::scan::ensure_local(&o.path) {
+        eprintln!("squirreldisk: {error}");
+        return 1;
+    }
     let path = absolute(&o.path);
     if !path.is_dir() {
         eprintln!("squirreldisk: {}: not a folder", o.path.display());
@@ -130,6 +134,10 @@ fn scan(mut o: Options) -> i32 {
     }
     if live {
         eprint!("\r\x1b[2K");
+    }
+    if let Some(error) = p.error.lock().unwrap().as_ref() {
+        eprintln!("squirreldisk: {error}");
+        return 1;
     }
     let tree = handle.tree.read().unwrap();
     let text = render(&tree, tree.root, &o, &format!("{:.1}s", started.elapsed().as_secs_f32()), None);

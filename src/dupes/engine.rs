@@ -674,6 +674,7 @@ fn list_place(place: usize, spec: &Spec, min_size: u64, inner: &Arc<Inner>, tx: 
     let counters = &inner.counters[place];
     match spec {
         Spec::Local(root) => {
+            crate::scan::ensure_local(root)?;
             // one spelling per folder (Windows also accepts `/`), so the same
             // file reached through two places is recognised as one
             let root = &PathBuf::from(if cfg!(windows) { root.to_string_lossy().replace('/', "\\") } else { root.to_string_lossy().into_owned() });
@@ -696,7 +697,7 @@ fn list_ssh(place: usize, host: &str, path: &str, min_size: u64, inner: &Arc<Inn
     use crate::scan::remote::{agent_path, prepare_ssh, sh_quote, ssh_command, unescape, Method};
     let progress = crate::scan::Progress::default();
     if !matches!(prepare_ssh(host, &progress)?, Method::Agent) {
-        return Err("the server needs the SquirrelDisk agent, which could not be installed".into());
+        return Err(format!("SSH duplicate search requires a preinstalled agent at {}", agent_path()));
     }
     let mut child = ssh_command(host)
         .arg(format!("{} --agent dupes-list {} {min_size}", agent_path(), sh_quote(path)))
@@ -860,7 +861,11 @@ fn hash_worker(q: Arc<Queue>, tx: Sender<Msg>, inner: Arc<Inner>, kind: ExecKind
             break;
         }
         let result = match &kind {
-            ExecKind::Local(_) => hash::file(Path::new(&job.path), job.kind, job.size, &inner.cancel, &inner.read),
+            ExecKind::Local(_) => {
+                // The file or an ancestor may have changed since enumeration.
+                let path = Path::new(&job.path);
+                crate::scan::ensure_local(path).and_then(|_| hash::file(path, job.kind, job.size, &inner.cancel, &inner.read))
+            }
             ExecKind::Ssh(host) => {
                 let r = ssh_hash(&mut agent, host, &job);
                 if r.is_err() {
@@ -971,7 +976,7 @@ impl Cache {
         if cfg!(test) {
             return None;
         }
-        crate::settings::config_dir().map(|d| d.join(CACHE_FILE))
+        crate::settings::local_config_path(CACHE_FILE)
     }
 
     fn load() -> Cache {

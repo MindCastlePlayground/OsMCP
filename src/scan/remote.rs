@@ -89,112 +89,26 @@ pub fn run_ssh(host: &str, script: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Maps `uname -sm` to a Rust target triple used for release assets.
-pub fn target_for_uname(uname: &str) -> Option<&'static str> {
-    let u = uname.to_lowercase();
-    let arm = u.contains("arm64") || u.contains("aarch64");
-    let x64 = u.contains("x86_64") || u.contains("amd64");
-    if u.starts_with("linux") {
-        if arm {
-            return Some("aarch64-unknown-linux-musl");
-        }
-        if x64 {
-            return Some("x86_64-unknown-linux-musl");
-        }
-    } else if u.starts_with("darwin") {
-        if arm {
-            return Some("aarch64-apple-darwin");
-        }
-        if x64 {
-            return Some("x86_64-apple-darwin");
-        }
-    }
-    None
-}
-
-fn local_matches(target: &str) -> bool {
-    let os_ok = (cfg!(target_os = "macos") && target.contains("apple"))
-        || (cfg!(target_os = "linux") && target.contains("linux"));
-    let arch_ok = (cfg!(target_arch = "aarch64") && target.starts_with("aarch64"))
-        || (cfg!(target_arch = "x86_64") && target.starts_with("x86_64"));
-    os_ok && arch_ok
-}
-
 pub(crate) enum Method {
     Agent,
     GnuFind,
     Du,
 }
 
-/// Prepares the remote host: installs the agent if possible, else picks a fallback.
+/// Use only tools already on the chosen server. Never install or replace them.
 pub(crate) fn prepare_ssh(host: &str, progress: &Progress) -> Result<Method, String> {
     progress.set_status("Connecting");
     let agent = agent_path();
     let probe = format!(
-        "uname -sm; if [ -x {agent} ]; then echo HAVE_AGENT; fi; if find --version >/dev/null 2>&1; then echo HAVE_GNUFIND; fi; if command -v curl >/dev/null 2>&1; then echo HAVE_CURL; fi"
+        "if [ -x {agent} ]; then echo HAVE_AGENT; elif find --version >/dev/null 2>&1; then echo HAVE_GNUFIND; fi"
     );
     let out = run_ssh(host, &probe)?;
-    let mut lines = out.lines();
-    let uname = lines.next().unwrap_or("").to_string();
-    let flags: Vec<&str> = lines.collect();
-    if flags.contains(&"HAVE_AGENT") {
-        return Ok(Method::Agent);
-    }
-    if let Some(target) = target_for_uname(&uname) {
-        // 1) try the official release asset
-        if flags.contains(&"HAVE_CURL") {
-            progress.set_status("Installing agent");
-            let url = format!(
-                "https://github.com/{}/releases/download/v{}/squirreldisk-agent-{}",
-                crate::GITHUB_REPO,
-                env!("CARGO_PKG_VERSION"),
-                target
-            );
-            let script = format!(
-                "mkdir -p {AGENT_DIR} && curl -fsSL {url} -o {agent}.tmp && chmod +x {agent}.tmp && {agent}.tmp --agent version >/dev/null && mv {agent}.tmp {agent} && echo OK"
-            );
-            if run_ssh(host, &script).map(|o| o.contains("OK")).unwrap_or(false) {
-                return Ok(Method::Agent);
-            }
-        }
-        // 2) same platform: upload ourselves
-        if local_matches(target) {
-            progress.set_status("Uploading agent");
-            if upload_self(host).is_ok() {
-                return Ok(Method::Agent);
-            }
-        }
-    }
-    if flags.contains(&"HAVE_GNUFIND") {
+    if out.lines().any(|line| line == "HAVE_AGENT") {
+        Ok(Method::Agent)
+    } else if out.lines().any(|line| line == "HAVE_GNUFIND") {
         Ok(Method::GnuFind)
     } else {
         Ok(Method::Du)
-    }
-}
-
-fn upload_self(host: &str) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let agent = agent_path();
-    let script = format!(
-        "mkdir -p {AGENT_DIR} && cat > {agent}.tmp && chmod +x {agent}.tmp && {agent}.tmp --agent version >/dev/null && mv {agent}.tmp {agent} && echo OK"
-    );
-    let mut child = ssh_command(host)
-        .arg(script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    {
-        let mut stdin = child.stdin.take().unwrap();
-        let mut f = std::fs::File::open(exe).map_err(|e| e.to_string())?;
-        std::io::copy(&mut f, &mut stdin).map_err(|e| e.to_string())?;
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if String::from_utf8_lossy(&out.stdout).contains("OK") {
-        Ok(())
-    } else {
-        Err("upload failed".into())
     }
 }
 

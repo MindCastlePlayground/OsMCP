@@ -13,8 +13,6 @@
 //! * `SQD_SCREEN=dupes`      open the duplicate finder; `SQD_DUPES_PICK=1` shows
 //!   made-up results, opening the biggest set; `SQD_DUPES=<folder>,<folder>`
 //!   compares these, and `SQD_DUPES_SELECT=1` opens the biggest set once done
-//! * `SQD_UPDATE=available|downloading|ready` fake an update, to see the button
-//!   and the update window; `SQD_UPDATE_NOTES=<file>` gives its release notes
 
 use super::app::{App, Modal, Target};
 use eframe::egui;
@@ -43,17 +41,6 @@ impl Debug {
 
 impl App {
     pub fn debug_hooks(&mut self, ctx: &egui::Context) {
-        if let Ok(u) = std::env::var("SQD_UPDATE") {
-            use crate::update::{Release, State};
-            let notes = std::env::var("SQD_UPDATE_NOTES").ok().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-            let release = Release { version: "9.9.9".into(), notes, asset_url: (!self.settings.auto_install).then(String::new) };
-            *self.updater.latest.lock().unwrap() = Some(release.clone());
-            *self.updater.state.lock().unwrap() = match u.as_str() {
-                "available" => State::Available(release),
-                "downloading" => State::Downloading,
-                _ => State::Ready("9.9.9".into()),
-            };
-        }
         if !self.debug.started {
             self.debug.started = true;
             if let Some(z) = std::env::var("SQD_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()) {
@@ -97,14 +84,6 @@ impl App {
                     for k in kids {
                         s.collect(k);
                     }
-                    // Test-only auto delete, restricted to fake folders.
-                    let fake = std::env::var("SQD_SCAN").map(|p| p.contains("sqd-fake")).unwrap_or(false);
-                    if fake && std::env::var("SQD_AUTODELETE").is_ok() {
-                        self.open_delete_confirm(0);
-                        if let Some(Modal::ConfirmDelete { items, .. }) = self.modal.take() {
-                            self.start_delete(0, items, crate::delete::Mode::Permanent);
-                        }
-                    }
                 }
             } else if std::env::var("SQD_COLLECT").is_err() {
                 self.debug.collect_done = true;
@@ -137,10 +116,6 @@ impl App {
                 }
                 Ok("rclone") => {
                     self.open_modal(Modal::Rclone { path: String::new(), confirm_remove: None });
-                    // SQD_RCLONE_INSTALL=1 presses "Install rclone" right away
-                    if std::env::var_os("SQD_RCLONE_INSTALL").is_some() {
-                        self.rclone_install = Some(crate::rclone::install(ctx.clone()));
-                    }
                 }
                 Ok("dupes-delete") => self.open_modal(Modal::DupesConfirm { ack: false, permanent: true }),
                 Ok("dupes-menu") => {
@@ -166,9 +141,12 @@ impl App {
         });
         for img in images {
             let path = format!("{prefix}-{}.bmp", self.debug.taken);
-            let _ = write_bmp(&path, &img);
-            let _ = std::process::Command::new("sips").args(["-s", "format", "png", &path, "--out", &path.replace(".bmp", ".png")]).output();
-            let _ = std::fs::remove_file(&path);
+            if crate::settings::is_local_destination(std::path::Path::new(&path)) && write_bmp(&path, &img).is_ok() {
+                #[cfg(target_os = "macos")]
+                if std::process::Command::new("sips").args(["-s", "format", "png", &path, "--out", &path.replace(".bmp", ".png")]).output().is_ok_and(|o| o.status.success()) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
             self.debug.taken += 1;
             if self.debug.taken >= self.debug.shots.len() && std::env::var("SQD_QUIT").is_ok() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

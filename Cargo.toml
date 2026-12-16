@@ -4,23 +4,21 @@ version = "2.6.1"
 edition = "2021"
 description = "Fast, fun, cross-platform disk usage analyzer with an animated sunburst"
 license = "AGPL-3.0-only"
-repository = "https://github.com/adileo/squirreldisk"
+repository = "https://github.com/CastleYu/squirreldisk"
 
 [features]
 default = ["gui"]
 # Everything needed for the desktop app. Build with --no-default-features
 # to get the tiny headless agent used on remote servers.
-gui = ["dep:eframe", "dep:egui_glow", "dep:notify", "dep:sysinfo", "dep:rodio", "dep:ureq", "dep:self-replace", "dep:rfd", "dep:tiny-skia", "dep:miniz_oxide", "dep:ring", "dep:skrifa"]
+gui = ["dep:eframe", "dep:egui_glow", "dep:notify", "dep:rodio", "dep:ureq", "dep:rfd", "dep:tiny-skia", "dep:miniz_oxide", "dep:ring", "dep:skrifa"]
 
 [dependencies]
 eframe = { optional = true, version = "0.36", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 egui_glow = { version = "0.36", optional = true }
 notify = { optional = true, version = "8", default-features = false, features = ["macos_fsevent"] }
 trash = "5"
-sysinfo = { optional = true, version = "0.39", default-features = false, features = ["disk"] }
 rodio = { optional = true, version = "0.22", default-features = false, features = ["playback"] }
-ureq = { optional = true, version = "3", default-features = false, features = ["rustls", "json"] }
-self-replace = { version = "1.5", optional = true }
+ureq = { optional = true, version = "3", default-features = false, features = ["rustls"] }
 rfd = { optional = true, version = "0.17", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

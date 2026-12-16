@@ -1,7 +1,7 @@
 //! Fast parallel listing of every file under a folder, with what is needed
 //! to find duplicates: size, modification time and identity on disk.
 
-use crate::scan::platform;
+use crate::scan::{offline::{permits_metadata, Boundary}, platform};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -49,7 +49,21 @@ impl Default for Counters {
 /// for each regular file of at least `min_size` bytes. Stays on the device
 /// of `root` and never follows links.
 pub fn walk(root: &Path, min_size: u64, threads: usize, cancel: &AtomicBool, counters: &Counters, emit: &(dyn Fn(Found) + Sync)) {
-    let root_dev = platform::device_of(root);
+    let root_and_boundary = Boundary::new().and_then(|boundary| boundary.resolve(root).map(|root| (root, boundary)));
+    let Ok((root, boundary)) = root_and_boundary else {
+        counters.errors.fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    walk_impl(&root, Some(&boundary), min_size, threads, cancel, counters, emit);
+}
+
+/// The explicitly selected SSH source is evaluated on its own host.
+pub(crate) fn walk_remote(root: &Path, min_size: u64, threads: usize, cancel: &AtomicBool, counters: &Counters, emit: &(dyn Fn(Found) + Sync)) {
+    walk_impl(root, None, min_size, threads, cancel, counters, emit);
+}
+
+fn walk_impl(root: &Path, boundary: Option<&Boundary>, min_size: u64, threads: usize, cancel: &AtomicBool, counters: &Counters, emit: &(dyn Fn(Found) + Sync)) {
+    let root_dev = platform::device_of_unchecked(root);
     let queue: Mutex<(VecDeque<PathBuf>, usize)> = Mutex::new((VecDeque::from([root.to_path_buf()]), 0));
     let cv = Condvar::new();
     let work = || loop {
@@ -72,7 +86,7 @@ pub fn walk(root: &Path, min_size: u64, threads: usize, cancel: &AtomicBool, cou
             }
         };
         let mut subdirs = Vec::new();
-        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list(&dir, root_dev, min_size, counters, emit, &mut subdirs))).unwrap_or(false);
+        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list(&dir, boundary, root_dev, min_size, counters, emit, &mut subdirs))).unwrap_or(false);
         if !ok {
             counters.errors.fetch_add(1, Ordering::Relaxed);
         }
@@ -89,19 +103,26 @@ pub fn walk(root: &Path, min_size: u64, threads: usize, cancel: &AtomicBool, cou
     });
 }
 
-fn list(dir: &Path, root_dev: Option<u64>, min_size: u64, counters: &Counters, emit: &(dyn Fn(Found) + Sync), subdirs: &mut Vec<PathBuf>) -> bool {
+fn list(dir: &Path, boundary: Option<&Boundary>, root_dev: Option<u64>, min_size: u64, counters: &Counters, emit: &(dyn Fn(Found) + Sync), subdirs: &mut Vec<PathBuf>) -> bool {
+    if boundary.is_some_and(|b| !b.scan_dir(dir)) {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     if std::env::var_os("SQD_NO_BULK").is_none() {
         if let Ok(entries) = platform::list_bulk(dir) {
             use platform::RawKind;
             for e in entries {
+                let path = dir.join(&e.name);
+                if boundary.is_some_and(|b| !b.permits(&path)) {
+                    continue;
+                }
                 match e.kind {
-                    RawKind::Dir if !skip_dir(&e.name) && root_dev.is_none_or(|d| d == e.dev) => subdirs.push(dir.join(&e.name)),
+                    RawKind::Dir if !skip_dir(&e.name) && root_dev.is_none_or(|d| d == e.dev) => subdirs.push(path),
                     RawKind::File if !e.dataless => {
                         counters.files.fetch_add(1, Ordering::Relaxed);
                         counters.bytes.fetch_add(e.len, Ordering::Relaxed);
                         if e.len >= min_size.max(1) {
-                            let path = dir.join(&e.name).to_string_lossy().into_owned();
+                            let path = path.to_string_lossy().into_owned();
                             emit(Found { path, size: e.len, mtime: e.mtime, dev: e.dev, ino: e.ino, nlink: e.nlink, clone: e.clone });
                         }
                     }
@@ -113,7 +134,14 @@ fn list(dir: &Path, root_dev: Option<u64>, min_size: u64, counters: &Counters, e
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return false };
     for e in rd.flatten() {
-        let Ok(md) = e.path().symlink_metadata() else { continue };
+        let path = e.path();
+        if boundary.is_some_and(|b| !b.permits(&path)) {
+            continue;
+        }
+        let Ok(md) = e.metadata() else { continue };
+        if boundary.is_some() && !permits_metadata(&md) {
+            continue;
+        }
         let name = e.file_name();
         if md.is_dir() {
             let same_dev = match (root_dev, id_of(&md)) {
@@ -121,7 +149,7 @@ fn list(dir: &Path, root_dev: Option<u64>, min_size: u64, counters: &Counters, e
                 _ => true,
             };
             if same_dev && !skip_dir(&name.to_string_lossy()) {
-                subdirs.push(e.path());
+                subdirs.push(path);
             }
         } else if md.is_file() {
             #[cfg(target_os = "macos")]
@@ -133,7 +161,7 @@ fn list(dir: &Path, root_dev: Option<u64>, min_size: u64, counters: &Counters, e
             if md.len() >= min_size.max(1) {
                 let (dev, ino, nlink) = id_of(&md).unwrap_or((0, 0, 1));
                 let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-                emit(Found { path: e.path().to_string_lossy().into_owned(), size: md.len(), mtime, dev, ino, nlink, clone: None });
+                emit(Found { path: path.to_string_lossy().into_owned(), size: md.len(), mtime, dev, ino, nlink, clone: None });
             }
         }
     }

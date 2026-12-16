@@ -13,6 +13,7 @@ pub struct FsWatch {
 
 impl FsWatch {
     pub fn new(root: &Path) -> Option<FsWatch> {
+        crate::scan::ensure_local(root).ok()?;
         let (tx, rx) = channel();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(ev) = res {
@@ -43,8 +44,9 @@ impl FsWatch {
         for d in self.watched.drain(..) {
             let _ = self.watcher.unwatch(&d);
         }
+        let Ok(boundary) = crate::scan::offline::Boundary::new() else { return };
         for d in dirs.into_iter().take(256) {
-            if self.watcher.watch(&d, RecursiveMode::NonRecursive).is_ok() {
+            if boundary.resolve(&d).is_ok() && self.watcher.watch(&d, RecursiveMode::NonRecursive).is_ok() {
                 self.watched.push(d);
             }
         }

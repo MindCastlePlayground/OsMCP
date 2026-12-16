@@ -204,8 +204,6 @@ pub fn tr_status(status: &str) -> String {
     match status {
         "Scanning" => tr("Scanning"),
         "Connecting" => tr("Connecting"),
-        "Installing agent" => tr("Installing agent"),
-        "Uploading agent" => tr("Uploading agent"),
         "Listing" => tr("Listing"),
         "Done" => tr("Done"),
         other => return other.to_string(),
@@ -305,10 +303,7 @@ mod tests {
                 include_str!("ui/modals.rs"),
                 include_str!("ui/cloud.rs"),
                 include_str!("ui/fx.rs"),
-                include_str!("ui/ads.rs"),
                 include_str!("ui/app.rs"),
-                include_str!("sponsor/mod.rs"),
-                include_str!("sponsor/interests.rs"),
                 include_str!("i18n.rs"),
             ]
             .join("\n");

@@ -310,6 +310,7 @@ fn spinner(ui: &Ui, c: Pos2, r: f32, color: egui::Color32, time: f64) {
 impl App {
     pub(super) fn cloud_modal(&mut self, ctx: &egui::Context, mut path: String, mut confirm_remove: Option<String>) -> Option<Modal> {
         let theme = self.theme.clone();
+        self.load_rclone_if_needed(ctx);
         let state = self.rclone.lock().unwrap().clone();
         let install = self.rclone_install.clone();
         // the download finished: look again
@@ -350,7 +351,7 @@ impl App {
             let mut y = card.top() + 100.0;
             let foot_y = card.bottom() - 60.0;
             match &state {
-                RcloneState::Looking => {
+                RcloneState::Idle | RcloneState::Looking => {
                     spinner(ui, Pos2::new(x0 + 8.0, y + 9.0), 7.0, theme.accent, time);
                     ui.painter().text(Pos2::new(x0 + 26.0, y + 9.0), Align2::LEFT_CENTER, tr("Looking for rclone…"), font(13.0), theme.text_dim);
                 }

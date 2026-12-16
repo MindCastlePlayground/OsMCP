@@ -94,7 +94,7 @@ pub fn dump(tree: &Tree, out: &mut impl Write) {
 }
 
 fn dupes_list(path: PathBuf, min_size: u64) -> i32 {
-    use crate::dupes::walk::{walk, Counters};
+    use crate::dupes::walk::{walk_remote, Counters};
     use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
     if !path.is_dir() {
@@ -112,7 +112,7 @@ fn dupes_list(path: PathBuf, min_size: u64) -> i32 {
                 let _ = o.flush();
             }
         });
-        walk(&path, min_size, crate::scan::local::thread_count(), &cancel, &counters, &|f| {
+        walk_remote(&path, min_size, crate::scan::local::thread_count(), &cancel, &counters, &|f| {
             let mut o = out.lock().unwrap();
             let _ = writeln!(o, "F\t{}\t{}\t{}\t{}\t{}\t{}", f.size, f.mtime, f.dev, f.ino, f.nlink, escape(&f.path));
         });

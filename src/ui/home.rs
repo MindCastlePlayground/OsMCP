@@ -5,7 +5,6 @@ use super::theme::{lerp_color, lighten, with_alpha};
 use super::widgets::{self, bold, cr, font, BtnStyle, Icon};
 use crate::i18n::{tr, tr_status, trf};
 use crate::tree::fmt_size;
-use crate::update::State as UpState;
 use eframe::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use std::sync::atomic::Ordering;
 
@@ -26,9 +25,7 @@ impl App {
 
     pub fn home_ui(&mut self, ui: &mut Ui, screen: Rect) {
         let theme = self.theme.clone();
-        let t = self.time;
         self.window_drag_area(ui, Rect::from_min_size(screen.min, Vec2::new(screen.width(), 90.0 + TITLEBAR_INSET)));
-
 
         let w = (screen.width() - 64.0).min(820.0);
         let x0 = screen.center().x - w / 2.0;
@@ -44,7 +41,6 @@ impl App {
         // --- header
         {
             let p = ui.painter();
-            let _ = t;
             let logo = Rect::from_min_size(Pos2::new(x0, y + 2.0), Vec2::splat(46.0));
             let tex = self.logo.get_or_insert_with(|| {
                 let px = 184;
@@ -53,14 +49,13 @@ impl App {
                 ui.ctx().load_texture("app-icon", img, egui::TextureOptions::LINEAR)
             });
             p.image(tex.id(), logo, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            p.text(Pos2::new(x0 + 58.0, y + 8.0), Align2::LEFT_TOP, "SquirrelDisk", widgets::brand(26.0), theme.text);
+            p.text(Pos2::new(x0 + 58.0, y + 8.0), Align2::LEFT_TOP, "SquirrelDisk Local", widgets::brand(26.0), theme.text);
             p.text(Pos2::new(x0 + 59.0, y + 40.0), Align2::LEFT_TOP, tr("See what's using your disk space, and clean it up safely."), font(13.0), theme.text_dim);
         }
         let gear = Rect::from_center_size(Pos2::new(x0 + w - 18.0, y + 26.0), Vec2::splat(36.0));
         if widgets::icon_button(ui, gear, Id::new("settings"), Icon::Gear, &theme, true).clicked() {
             self.open_modal(Modal::Settings);
         }
-        self.update_pill(ui, screen, gear.right());
         y += 92.0;
 
         // --- disks
@@ -98,6 +93,7 @@ impl App {
         let cw = (w - gap * 2.0) / 3.0;
         let rclone_state = self.rclone.lock().unwrap().clone();
         let rclone_sub = match &rclone_state {
+            RcloneState::Idle => tr("Add Google Drive, S3, Dropbox…").to_string(),
             RcloneState::Looking => tr("Looking for rclone…").to_string(),
             RcloneState::Missing => tr("S3, Drive, FTP… (needs rclone)").to_string(),
             RcloneState::Ready(v) if v.is_empty() => tr("Add Google Drive, S3, Dropbox…").to_string(),
@@ -136,12 +132,8 @@ impl App {
         }
         y += 76.0;
 
-        let ad_rect = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 52.0));
-        self.sponsor_banner(ui, ad_rect, "home");
-        y += 64.0;
-
         let p = ui.painter();
-        let foot = format!("v{} · {}", env!("CARGO_PKG_VERSION"), tr("drop a folder anywhere to scan it · Esc goes back"));
+        let foot = format!("Local v{} · {}", env!("CARGO_PKG_VERSION"), tr("drop a folder anywhere to scan it · Esc goes back"));
         let foot_y = (y + 20.0).max(screen.bottom() - 26.0 - self.home_scroll);
         p.text(Pos2::new(screen.center().x, foot_y), Align2::CENTER_CENTER, foot, font(11.5), theme.text_faint);
         self.home_content_h = y + 44.0 - page_top;
@@ -158,38 +150,6 @@ impl App {
             let p = ui.painter();
             p.rect_filled(track, cr(3.0), with_alpha(theme.stroke, 0.35));
             p.rect_filled(thumb, cr(3.0), lerp_color(with_alpha(theme.text_faint, 0.8), theme.text_dim, h));
-        }
-    }
-
-    /// The update button, as a ribbon hanging from the top edge of the
-    /// window: it slides down when it appears. `right` is its right edge.
-    pub fn update_pill(&mut self, ui: &mut Ui, screen: Rect, right: f32) {
-        let theme = self.theme.clone();
-        let state = self.updater.state();
-        let id = Id::new("update-pill");
-        let (label, style, icon) = match &state {
-            UpState::Available(r) => (trf("Update to {version}", &[("version", &r.version)]), BtnStyle::Primary, Icon::Download),
-            UpState::Downloading => {
-                let d = self.updater.downloaded.load(Ordering::Relaxed);
-                let tot = self.updater.total.load(Ordering::Relaxed).max(1);
-                (trf("Downloading {percent}%", &[("percent", &(d * 100 / tot))]), BtnStyle::Subtle, Icon::Download)
-            }
-            UpState::Ready(_) => (tr("Restart to update").to_string(), BtnStyle::Primary, Icon::Refresh),
-            _ => {
-                ui.ctx().animate_bool_with_time(id.with("in"), false, 0.0);
-                return;
-            }
-        };
-        let shown = super::sunburst::ease(ui.ctx().animate_bool_with_time(id.with("in"), true, 0.45));
-        let (w, h) = (ui.painter().layout_no_wrap(label.clone(), bold(13.0), Color32::WHITE).size().x + 50.0, 30.0);
-        let rect = Rect::from_min_size(Pos2::new(right - w, screen.top() - h * (1.0 - shown)), Vec2::new(w, h));
-        let corners = egui::CornerRadius { nw: 0, ne: 0, sw: 9, se: 9 };
-        if widgets::button_shaped(ui, rect, id, &label, Some(icon), style, &theme, true, corners).clicked() {
-            match state {
-                UpState::Available(r) => self.updater.install(r, ui.ctx().clone()),
-                UpState::Ready(_) => crate::update::restart(),
-                _ => {}
-            }
         }
     }
 

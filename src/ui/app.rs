@@ -10,7 +10,6 @@ use crate::scan::{self, Progress, SharedTree};
 use crate::settings::Settings;
 use crate::sound::{Sfx, Sounds};
 use crate::tree::{Kind, Source};
-use crate::update::Updater;
 use crate::watch::FsWatch;
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Pos2, Rect};
 use std::collections::HashSet;
@@ -236,6 +235,7 @@ pub struct DeleteItem {
 
 #[derive(Clone)]
 pub enum RcloneState {
+    Idle,
     Looking,
     Missing,
     Ready(Vec<crate::rclone::Remote>),
@@ -265,8 +265,6 @@ pub enum Modal {
     Error { title: String, message: String },
     /// ssh needs a key passphrase or a password.
     SshAuth { host: String, path: String, secret: String, retry: bool },
-    /// A newer version: what is new, update or restart now, or later.
-    Update { scroll: f32, content_h: f32 },
     /// Duplicates: confirm removing the selected copies, then follow it.
     DupesConfirm { ack: bool, permanent: bool },
     DupesRemoving { finished_at: Option<Instant> },
@@ -298,7 +296,6 @@ pub struct App {
     pub sessions: Vec<Session>,
     pub volumes: Vec<Volume>,
     pub volumes_at: Instant,
-    pub updater: Updater,
     pub modal: Option<Modal>,
     pub modal_opened: Instant,
     pub toasts: Toasts,
@@ -330,13 +327,6 @@ pub struct App {
     /// Home page scroll offset and measured content height.
     pub home_scroll: f32,
     pub home_content_h: f32,
-    /// Last time we asked GitHub for a new version.
-    pub update_checked: Instant,
-    /// Version the update window was last shown for: once per version and launch.
-    pub update_prompted: Option<String>,
-    /// "Update now" was chosen: restart as soon as the update is installed.
-    pub update_restart: bool,
-    pub sponsors: crate::sponsor::Sponsors,
     /// App icon as a texture, for the home header.
     pub logo: Option<egui::TextureHandle>,
     pub dock: DockState,
@@ -471,24 +461,7 @@ impl App {
         if let Some(e) = &gl_error {
             eprintln!("SquirrelDisk: falling back to CPU rendering: {e}");
         }
-        let rclone = Arc::new(Mutex::new(RcloneState::Looking));
-        refresh_rclone(&rclone, &cc.egui_ctx);
-        let updater = Updater::new();
-        if settings.auto_update && !scan::demo::enabled() {
-            updater.check(cc.egui_ctx.clone());
-        }
-        // system hooks: keep the folder menu pointing at this copy of the
-        // app, and set up the `squirreldisk` command once
-        if !scan::demo::enabled() {
-            if settings.folder_menu {
-                let _ = super::integration::set_folder_menu(true);
-            }
-            if !settings.cli_offered {
-                settings.cli_offered = true;
-                settings.save();
-                super::integration::install_cli_first_launch();
-            }
-        }
+        let rclone = Arc::new(Mutex::new(RcloneState::Idle));
         // `squirreldisk scan` asks this window before it scans by itself
         // (never the made-up disks of the demo)
         #[cfg(unix)]
@@ -501,13 +474,12 @@ impl App {
         App {
             themes: theme::all(),
             theme,
-            sounds: Some(Sounds::new()),
+            sounds: None,
             gl,
             screen: Screen::Home,
             sessions: Vec::new(),
             volumes: disks::list(),
             volumes_at: Instant::now(),
-            updater,
             modal: None,
             modal_opened: Instant::now(),
             toasts: Toasts::default(),
@@ -518,7 +490,7 @@ impl App {
             last_frame: Instant::now(),
             rclone,
             rclone_install: None,
-            ssh_hosts: scan::remote::ssh_config_hosts(),
+            ssh_hosts: Vec::new(),
             ctx_menu: None,
             bin_rect: Rect::NOTHING,
             bin_open: false,
@@ -532,10 +504,6 @@ impl App {
             settings_content_h: 640.0,
             home_scroll: 0.0,
             home_content_h: 0.0,
-            update_checked: Instant::now(),
-            update_prompted: None,
-            update_restart: false,
-            sponsors: crate::sponsor::Sponsors::start(settings.sponsor_measurement),
             logo: None,
             dock: DockState::default(),
             director: super::director::Director::from_env(),
@@ -559,22 +527,11 @@ impl App {
         self.scans.lock().unwrap().set(done.map(|s| (s.tree.clone(), s.watch.is_some())));
     }
 
-    /// Feeds the local sponsor matcher with the startup disk fill level.
-    pub fn update_sponsor_disk(&self) {
-        let boot = self.volumes.iter().find(|v| v.is_boot).map(|v| v.used_frac());
-        let external = self.volumes.iter().any(|v| v.removable);
-        self.sponsors.set_disk(boot, external);
-    }
-
-    /// Draws the sponsor banner and handles views/clicks.
-    pub fn sponsor_banner(&mut self, ui: &mut egui::Ui, rect: Rect, placement: &'static str) {
-        let personalized = self.settings.personalized_sponsors;
-        let measure = self.settings.sponsor_measurement;
-        let choice = self.sponsors.choose(personalized);
-        self.sponsors.record_view(&choice.ad, placement, measure);
-        let theme = self.theme.clone();
-        if let super::ads::BannerAction::Open = super::ads::banner(ui, rect, egui::Id::new(("sponsor", placement)), &choice, personalized, &theme) {
-            os_open(&self.sponsors.click_url(&choice.ad, placement, measure), false);
+    pub(super) fn load_rclone_if_needed(&self, ctx: &egui::Context) {
+        let mut state = self.rclone.lock().unwrap();
+        if matches!(*state, RcloneState::Idle) {
+            *state = RcloneState::Looking;
+            refresh_rclone(&self.rclone, ctx);
         }
     }
 
@@ -698,64 +655,33 @@ impl App {
         }
     }
 
-    /// Keeps the app current: checks every 6 hours and, if allowed, downloads
-    /// new versions in the background so a restart is all that's needed.
-    fn auto_update(&mut self, ctx: &egui::Context) {
-        if scan::demo::enabled() {
-            return;
-        }
-        use crate::update::State;
-        let state = self.updater.state();
-        if self.settings.auto_update
-            && self.update_checked.elapsed() > Duration::from_secs(3600)
-            && matches!(state, State::Idle | State::UpToDate | State::Failed(_))
-        {
-            self.update_checked = Instant::now();
-            self.updater.check(ctx.clone());
-        }
-        if self.settings.auto_install {
-            if let State::Available(r) = &state {
-                if r.asset_url.is_some() {
-                    self.updater.install(r.clone(), ctx.clone());
-                }
-            }
-        }
-        self.offer_update(&state);
-    }
-
-    /// Opens the update window for a version that is installed and waits for
-    /// a restart, or that waits to be installed. Once per version, and never
-    /// over a scan or another window.
-    pub fn offer_update(&mut self, state: &crate::update::State) {
-        use crate::update::State;
-        let version = match state {
-            State::Ready(v) => v,
-            State::Available(r) if !self.settings.auto_install && r.asset_url.is_some() => &r.version,
-            _ => return,
-        };
-        let busy = self.modal.is_some() || self.ctx_menu.is_some() || self.drag.is_some() || self.director.is_some() || self.sessions.iter().any(|s| s.is_scanning());
-        if busy || self.update_prompted.as_ref() == Some(version) {
-            return;
-        }
-        self.update_prompted = Some(version.clone());
-        self.open_modal(Modal::Update { scroll: 0.0, content_h: 300.0 });
-    }
-
     pub fn sfx(&mut self, s: Sfx) {
         if self.settings.sound {
             let vol = self.settings.volume;
-            if let Some(snd) = self.sounds.as_mut() {
-                snd.play(s, vol);
-            }
+            self.sounds.get_or_insert_with(Sounds::new).play(s, vol);
         }
     }
 
     pub fn open_modal(&mut self, m: Modal) {
+        if matches!(m, Modal::Ssh { .. }) {
+            self.ssh_hosts = scan::remote::ssh_config_hosts();
+        }
         self.modal = Some(m);
         self.modal_opened = Instant::now();
     }
 
     pub fn start_session(&mut self, target: Target) {
+        let local = match &target {
+            Target::Folder(path) => Some(path.as_path()),
+            Target::Volume(v) => Some(std::path::Path::new(&v.mount)),
+            _ => None,
+        };
+        if let Some(path) = local.filter(|_| !scan::demo::enabled()) {
+            if let Err(error) = scan::ensure_local(path) {
+                self.toasts.push(error, self.theme.danger);
+                return;
+            }
+        }
         // on the duplicates screen, what is picked becomes a place to compare
         if self.screen == Screen::Dupes {
             if let Some(d) = self.dupes.as_mut() {
@@ -812,7 +738,6 @@ impl App {
         let mut sounds: Vec<Sfx> = Vec::new();
         let mut toasts: Vec<(String, Color32)> = Vec::new();
         let mut auth_needed: Option<(String, String)> = None;
-        let mut interest_jobs: Vec<SharedTree> = Vec::new();
         let watch_enabled = self.settings.watch_fs;
         for s in self.sessions.iter_mut() {
             // scan finished?
@@ -828,9 +753,6 @@ impl App {
                 } else {
                     // A finished scan speaks for itself: no toast, just the (optional) sound.
                     sounds.push(Sfx::Success);
-                    if s.source().is_local() {
-                        interest_jobs.push(s.tree.clone());
-                    }
                     if watch_enabled && s.source().is_local() {
                         let root = s.tree.read().unwrap().root_path.clone();
                         s.watch = FsWatch::new(std::path::Path::new(&root));
@@ -884,12 +806,6 @@ impl App {
         for (t, c) in toasts {
             self.toasts.push(t, c);
         }
-        if self.settings.personalized_sponsors {
-            for tree in interest_jobs {
-                // On-device only: folder names + sizes already in memory.
-                self.sponsors.learn_from_scan(tree);
-            }
-        }
         if let Some((host, path)) = auth_needed {
             let retry = self.ssh_tried.contains(&host);
             self.ssh_tried.insert(host.clone());
@@ -918,6 +834,7 @@ impl App {
 
 /// Maps a batch of changed paths to tree updates.
 fn apply_fs_changes(tree: &SharedTree, paths: Vec<PathBuf>) {
+    let Ok(boundary) = scan::offline::Boundary::new() else { return };
     let mut dirs: HashSet<u32> = HashSet::new();
     let mut removed: Vec<u32> = Vec::new();
     {
@@ -928,11 +845,16 @@ fn apply_fs_changes(tree: &SharedTree, paths: Vec<PathBuf>) {
             if id == crate::tree::NONE {
                 continue;
             }
-            if exact && !p.exists() && id != t.root {
-                removed.push(id);
+            if boundary.resolve(&p).is_err() {
+                if exact && id != t.root && boundary.entry_missing(&p) {
+                    removed.push(id);
+                } else if exact && id != t.root {
+                    // Re-check the parent without following a replacement.
+                    dirs.insert(t.get(id).parent);
+                }
                 continue;
             }
-            let dir = if exact && t.get(id).kind == Kind::Dir && !(p.exists() && !p.is_dir()) { id } else if exact { t.get(id).parent } else { id };
+            let dir = if exact && (t.get(id).kind != Kind::Dir || !p.is_dir()) { t.get(id).parent } else { id };
             if dir != crate::tree::NONE && t.get(dir).kind == Kind::Dir {
                 dirs.insert(dir);
             }
@@ -973,9 +895,6 @@ impl eframe::App for App {
         self.last_frame = now;
         self.time += self.dt as f64;
         self.apply_theme(&ctx);
-        if self.time < 0.1 {
-            self.update_sponsor_disk();
-        }
         self.direct(&ctx);
         self.marks.clear();
         self.debug_hooks(&ctx);
@@ -984,16 +903,14 @@ impl eframe::App for App {
         self.publish_scans();
         self.fonts_for_names(&ctx);
         self.update_dock(&ctx);
-        self.auto_update(&ctx);
         if self.volumes_at.elapsed() > Duration::from_secs(5) && self.screen == Screen::Home {
             self.volumes = disks::list();
             self.volumes_at = Instant::now();
-            self.update_sponsor_disk();
         }
 
         // dropped folders → scan
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if let Some(p) = dropped.into_iter().find(|p| p.is_dir()) {
+        if let Some(p) = dropped.into_iter().find(|p| scan::ensure_local(p).is_ok() && p.is_dir()) {
             self.start_session(Target::Folder(p));
         }
 

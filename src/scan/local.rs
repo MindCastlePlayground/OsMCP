@@ -5,7 +5,7 @@
 //! tree under a short write lock. BFS order makes the sunburst "grow" from the
 //! center while the scan is running.
 
-use super::{platform, Progress, ScanHandle, ScanLimits, SharedTree};
+use super::{offline::{permits_metadata, Boundary}, platform, Progress, ScanHandle, ScanLimits, SharedTree};
 use crate::tree::{Kind, Source, Tree, F_DENIED, F_DONE, F_EXPANDABLE, NONE};
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
@@ -16,6 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 pub const SMALL_FILES_NAME: &str = "\u{2026}";
 
 struct Ctx {
+    boundary: Boundary,
     allowed_devs: Vec<u64>,
     skip: Vec<PathBuf>,
     hardlinks: Mutex<HashSet<(u64, u64)>>,
@@ -45,6 +46,11 @@ impl Listing {
 
 fn list_dir(path: &Path, ctx: &Ctx, all_files: bool) -> Listing {
     let mut out = Listing::default();
+    if !ctx.boundary.scan_dir(path) {
+        out.denied = true;
+        ctx.progress.errors.fetch_add(1, Ordering::Relaxed);
+        return out;
+    }
     let mut files: Vec<(OsString, u64)> = Vec::new();
     let mut nfiles = 0u64;
     let mut bytes = 0u64;
@@ -82,6 +88,9 @@ fn gather_bulk(path: &Path, ctx: &Ctx, out: &mut Listing, files: &mut Vec<(OsStr
     use platform::RawKind;
     let Ok(entries) = platform::list_bulk(path) else { return false };
     for e in entries {
+        if !ctx.boundary.permits(&path.join(&e.name)) || e.dataless {
+            continue;
+        }
         match e.kind {
             RawKind::Link | RawKind::Other => {}
             RawKind::MountPoint => out.mounts.push(e.name),
@@ -115,25 +124,6 @@ fn gather_bulk(path: &Path, ctx: &Ctx, out: &mut Listing, files: &mut Vec<(OsStr
     true
 }
 
-/// Dataless cloud folders (macOS File Provider) or offline/recall-on-access
-/// folders (Windows Cloud Files) are not descended into.
-#[allow(unused_variables)]
-fn is_cloud_placeholder_dir(md: &std::fs::Metadata) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        platform::is_dataless(md)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        md.file_attributes() & (0x1000 | 0x400000) != 0
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        false
-    }
-}
-
 fn gather_std(path: &Path, ctx: &Ctx, out: &mut Listing, files: &mut Vec<(OsString, u64)>, nfiles: &mut u64, bytes: &mut u64) -> bool {
     let Ok(rd) = std::fs::read_dir(path) else { return false };
     for entry in rd {
@@ -141,9 +131,8 @@ fn gather_std(path: &Path, ctx: &Ctx, out: &mut Listing, files: &mut Vec<(OsStri
             ctx.progress.errors.fetch_add(1, Ordering::Relaxed);
             continue;
         };
-        let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_symlink() {
-            // Never follow links/junctions: they would double count or loop.
+        let epath = entry.path();
+        if !ctx.boundary.permits(&epath) || ctx.skip.iter().any(|s| s == &epath) {
             continue;
         }
         let md = match entry.metadata() {
@@ -153,15 +142,11 @@ fn gather_std(path: &Path, ctx: &Ctx, out: &mut Listing, files: &mut Vec<(OsStri
                 continue;
             }
         };
-        let epath = entry.path();
+        if !permits_metadata(&md) {
+            continue;
+        }
         let info = platform::info(&md, &epath);
-        if ft.is_dir() {
-            if is_cloud_placeholder_dir(&md) {
-                continue;
-            }
-            if ctx.skip.iter().any(|s| s == &epath) {
-                continue;
-            }
+        if md.is_dir() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !ctx.allowed_devs.is_empty() && cfg!(unix) && !ctx.allowed_devs.contains(&info.dev) {
                 out.mounts.push(name);
@@ -283,9 +268,17 @@ pub fn thread_count() -> usize {
 
 /// Scans `root` into `tree` (whose root node must represent `root`). Blocks.
 pub fn run(tree: SharedTree, root: &Path, progress: Arc<Progress>, limits: ScanLimits, threads: usize) {
+    let (boundary, root) = match Boundary::new().and_then(|boundary| boundary.resolve(root).map(|root| (boundary, root))) {
+        Ok(checked) => checked,
+        Err(error) => {
+            progress.fail(error);
+            return;
+        }
+    };
     let ctx = Ctx {
-        allowed_devs: platform::allowed_devices(root),
-        skip: platform::skip_paths(root),
+        boundary,
+        allowed_devs: platform::allowed_devices(&root),
+        skip: platform::skip_paths(&root),
         hardlinks: Mutex::new(HashSet::new()),
         clones: Mutex::new(HashSet::new()),
         limits,
@@ -293,7 +286,7 @@ pub fn run(tree: SharedTree, root: &Path, progress: Arc<Progress>, limits: ScanL
     };
     // The root directory itself.
     let root_id = tree.read().unwrap().root;
-    let q = Queue { state: Mutex::new((VecDeque::from([(root_id, root.to_path_buf())]), 0)), cv: Condvar::new() };
+    let q = Queue { state: Mutex::new((VecDeque::from([(root_id, root)]), 0)), cv: Condvar::new() };
     std::thread::scope(|s| {
         for _ in 0..threads.max(1) {
             s.spawn(|| worker(&tree, &q, &ctx));
@@ -310,6 +303,10 @@ pub fn start(root: PathBuf, display_name: String) -> ScanHandle {
     std::thread::Builder::new()
         .name("scan".into())
         .spawn(move || {
+            if let Err(error) = super::ensure_local(&root) {
+                p.fail(error);
+                return;
+            }
             let volume_root = platform::is_volume_root(&root);
             let space = platform::volume_space(&root);
             let mut limits = ScanLimits::default();
@@ -321,7 +318,7 @@ pub fn start(root: PathBuf, display_name: String) -> ScanHandle {
             p.set_status("Scanning");
             let started = std::time::Instant::now();
             run(t.clone(), &root, p.clone(), limits, thread_count());
-            if !p.cancelled() && volume_root {
+            if !p.cancelled() && !p.is_done() && volume_root {
                 if let Some((total, avail)) = space {
                     // Whatever the volume reports as used but we could not see.
                     let used = total.saturating_sub(avail);
@@ -347,8 +344,9 @@ pub fn scan_blocking(root: &Path, limits: ScanLimits, progress: Arc<Progress>) -
     Arc::try_unwrap(tree).ok().expect("tree still shared").into_inner().unwrap()
 }
 
-fn quiet_ctx(root: &Path) -> Ctx {
+fn quiet_ctx(root: &Path, boundary: Boundary) -> Ctx {
     Ctx {
+        boundary,
         allowed_devs: platform::allowed_devices(root),
         skip: Vec::new(),
         hardlinks: Mutex::new(HashSet::new()),
@@ -368,8 +366,13 @@ pub fn expand_small(tree: &SharedTree, small: u32) -> bool {
         let dir = t.get(small).parent;
         (dir, t.path_buf(dir))
     };
-    let ctx = quiet_ctx(&path);
+    let Ok(boundary) = Boundary::new() else { return false };
+    let Ok(path) = boundary.resolve(&path) else { return false };
+    let ctx = quiet_ctx(&path, boundary);
     let listing = list_dir(&path, &ctx, true);
+    if listing.denied {
+        return false;
+    }
     let mut t = tree.write().unwrap();
     if !t.is_alive(dir) {
         return false;
@@ -408,11 +411,14 @@ pub fn refresh_dir(tree: &SharedTree, dir: u32) {
         }
         t.path_buf(dir)
     };
-    if !path.exists() {
-        tree.write().unwrap().remove(dir);
+    let Ok(boundary) = Boundary::new() else { return };
+    let Ok(path) = boundary.resolve(&path) else {
+        if boundary.entry_missing(&path) {
+            tree.write().unwrap().remove(dir);
+        }
         return;
-    }
-    let ctx = quiet_ctx(&path);
+    };
+    let ctx = quiet_ctx(&path, boundary);
     let listing = list_dir(&path, &ctx, false);
     // Scan newly created sub-directories outside the lock.
     let known: HashSet<String> = {

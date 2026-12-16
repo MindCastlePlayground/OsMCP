@@ -18,4 +18,4 @@ Option 2 - Terminal
 
   Then open SquirrelDisk again.
 
-More help: https://github.com/adileo/squirreldisk
+More help: https://github.com/CastleYu/squirreldisk

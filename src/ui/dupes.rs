@@ -573,6 +573,7 @@ fn read_meta(path: &str) -> Option<Meta> {
     if !cfg!(target_os = "macos") {
         return None;
     }
+    let path = crate::scan::offline::Boundary::new().ok()?.resolve(std::path::Path::new(path)).ok()?;
     let names = ["kMDItemPixelWidth", "kMDItemPixelHeight", "kMDItemDurationSeconds", "kMDItemAcquisitionModel", "kMDItemContentCreationDate"];
     let mut c = std::process::Command::new("mdls");
     c.arg("-raw");
@@ -674,17 +675,21 @@ fn thumb_worker(q: Arc<ThumbQueue>) {
 }
 
 fn quicklook(path: &str, id: u32) -> Option<egui::ColorImage> {
+    let path = crate::scan::offline::Boundary::new().ok()?.resolve(std::path::Path::new(path)).ok()?;
     let dir = std::env::temp_dir().join(format!("squirreldisk-thumbs-{}", std::process::id())).join(id.to_string());
+    if !crate::settings::is_local_destination(&dir) {
+        return None;
+    }
     std::fs::create_dir_all(&dir).ok()?;
     let status = std::process::Command::new("qlmanage")
         .args(["-t", "-s", "480", "-o"])
         .arg(&dir)
-        .arg(path)
+        .arg(&path)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .ok()?;
-    let name = std::path::Path::new(path).file_name()?.to_string_lossy().into_owned();
+    let name = path.file_name()?.to_string_lossy().into_owned();
     let png = dir.join(format!("{name}.png"));
     let img = status.success().then(|| tiny_skia::Pixmap::load_png(&png).ok()).flatten();
     let _ = std::fs::remove_dir_all(&dir);
