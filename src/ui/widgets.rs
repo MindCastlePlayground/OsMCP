@@ -379,6 +379,8 @@ pub fn truncate(painter: &Painter, text: &str, font: &FontId, max_w: f32) -> Str
 pub enum Icon {
     Back,
     Forward,
+    Sunburst,
+    Treemap,
     Gear,
     Folder,
     File,
@@ -420,6 +422,19 @@ pub fn draw_icon(p: &Painter, icon: Icon, r: Rect, c: Color32) {
         }
         Icon::Forward => {
             p.line(vec![at(-0.25, -0.6), at(0.35, 0.0), at(-0.25, 0.6)], st);
+        }
+        Icon::Sunburst => {
+            p.circle_stroke(ctr, 0.43 * s, st);
+            p.circle_stroke(ctr, 0.19 * s, st);
+            for angle in [-0.5 * PI, 0.16 * PI, 0.85 * PI] {
+                let (y, x) = angle.sin_cos();
+                p.line_segment([at(x * 0.38, y * 0.38), at(x * 0.86, y * 0.86)], st);
+            }
+        }
+        Icon::Treemap => {
+            p.rect_stroke(r.shrink(0.8), cr(2.0), st, StrokeKind::Inside);
+            p.line_segment([at(0.04, -0.8), at(0.04, 0.8)], st);
+            p.line_segment([at(0.04, -0.1), at(0.8, -0.1)], st);
         }
         Icon::Close => {
             p.line_segment([at(-0.5, -0.5), at(0.5, 0.5)], st);

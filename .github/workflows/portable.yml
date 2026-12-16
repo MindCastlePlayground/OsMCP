@@ -1,0 +1,68 @@
+name: Windows portable release
+
+on:
+  push:
+    tags: ["local-*"]
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: "个人版修订号（正整数，例如 2）"
+        type: string
+        required: true
+
+concurrency:
+  group: windows-portable-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  portable:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve release version
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          rustup default stable
+          $base = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "local-$base-$env:REVISION" }
+          if (!$base -or $tag -cnotmatch ('^local-' + [regex]::Escape($base) + '-[1-9][0-9]*\z')) {
+            throw "Expected local-$base-<revision>"
+          }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          "VERSION=$($tag.Substring(6))" >> $env:GITHUB_ENV
+
+      - name: Test and build Windows x64
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --release
+          cargo build --locked --release
+          Copy-Item target/release/squirreldisk.exe "$env:RUNNER_TEMP/squirreldisk.exe"
+          cargo build --locked --release --no-default-features
+
+      - name: Package and test the extracted console launcher
+        run: |
+          ./scripts/package-windows.ps1 -Version $env:VERSION -GuiExe "$env:RUNNER_TEMP/squirreldisk.exe" -ConsoleExe target/release/squirreldisk.exe -OutDir dist
+          $zip = "dist/SquirrelDisk-Local-$env:VERSION-Windows-x64.zip"
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/unpacked"
+          $result = & "$env:RUNNER_TEMP/unpacked/squirreldisk.com" scan src --fresh --json | Out-String | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $result.children.name -notcontains 'ui') { throw 'Packaged scan failed' }
+          "ZIP=$zip" >> $env:GITHUB_ENV
+
+      - name: Publish ZIP and checksum directly to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $title = "SquirrelDisk Local $env:VERSION · Windows x64 绿色版"
+          $target = if ($env:GITHUB_REF_TYPE -eq 'tag') { @('--verify-tag') } else { @('--target', $env:GITHUB_SHA) }
+          gh release create $env:RELEASE_TAG $env:ZIP "$env:ZIP.sha256" @target --title $title --notes-file .github/portable-notes.md --latest

@@ -1,9 +1,8 @@
-name: release
+name: Cross-platform release (v tags)
 
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,17 +12,19 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - run: cargo test --release
+      - run: cargo test --locked --release
       - name: Build app (both architectures)
         run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
           lipo -create -output squirreldisk-universal \
             target/aarch64-apple-darwin/release/squirreldisk \
             target/x86_64-apple-darwin/release/squirreldisk
@@ -35,14 +36,10 @@ jobs:
           .venv/bin/dmgbuild -s packaging/macos/dmg-settings.py -D app=dist/SquirrelDisk.app SquirrelDisk SquirrelDisk-macOS.dmg
       - name: Build agents
         run: |
-          cargo build --release --no-default-features --target aarch64-apple-darwin
+          cargo build --locked --release --no-default-features --target aarch64-apple-darwin
           cp target/aarch64-apple-darwin/release/squirreldisk squirreldisk-agent-aarch64-apple-darwin
-          cargo build --release --no-default-features --target x86_64-apple-darwin
+          cargo build --locked --release --no-default-features --target x86_64-apple-darwin
           cp target/x86_64-apple-darwin/release/squirreldisk squirreldisk-agent-x86_64-apple-darwin
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          path: SquirrelDisk-macOS.dmg
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
@@ -55,32 +52,22 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --release
-      - run: cargo build --release
-      - run: copy target\release\squirreldisk.exe squirreldisk-x86_64-pc-windows-msvc.exe
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - run: Copy-Item target\release\squirreldisk.exe squirreldisk-x86_64-pc-windows-msvc.exe
       # the headless build, a console program: the `squirreldisk` command (see console_shim)
-      - run: cargo build --release --no-default-features --target-dir target-cli
-      - run: copy target-cli\release\squirreldisk.exe squirreldisk.com
+      - run: cargo build --locked --release --no-default-features --target-dir target-cli
+      - run: Copy-Item target-cli\release\squirreldisk.exe squirreldisk.com
       - name: Build MSI installer
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 5.0.2
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           wix build packaging/windows/squirreldisk.wxs -arch x64 -d Version=$version -d ExePath=target\release\squirreldisk.exe -d ComPath=squirreldisk.com -o SquirrelDisk-Windows.msi
-      - name: Check the embedded icon
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon("$PWD\squirreldisk-x86_64-pc-windows-msvc.exe")
-          $icon.ToBitmap().Save("$PWD\exe-icon.png")
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: |
-            SquirrelDisk-Windows.msi
-            exe-icon.png
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
@@ -92,15 +79,17 @@ jobs:
   linux:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev
-      - run: cargo test --release
+      - run: cargo test --locked --release
       - name: Build and package app
         run: |
-          cargo build --release
+          cargo build --locked --release
           cp target/release/squirreldisk squirreldisk-x86_64-unknown-linux-gnu
           mkdir -p pkg/SquirrelDisk
           cp target/release/squirreldisk pkg/SquirrelDisk/
@@ -133,11 +122,6 @@ jobs:
           # smoke test: the bundled binary starts
           APPIMAGE_EXTRACT_AND_RUN=1 ./SquirrelDisk-x86_64.AppImage --version
           ls -la SquirrelDisk-x86_64.AppImage*
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux
-          path: |
-            SquirrelDisk-x86_64.AppImage
       - name: Build agents (static, musl)
         run: |
           pip install ziglang

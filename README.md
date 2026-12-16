@@ -2,6 +2,8 @@
 
 基于 [adileo/squirreldisk v2.6.1](https://github.com/adileo/squirreldisk/tree/d771c1034af4abf4d7567368a83e566156255111) 的个人维护版。保留旭日图、树状图、文件变更监视、重复文件查找和命令行扫描。上游发布的安装包不含本仓库的改动。
 
+从 [Releases](https://github.com/CastleYu/squirreldisk/releases/latest) 下载 Windows x64 绿色版，完整解压到本地可写目录。启动 `squirreldisk.exe`，扫描时可在右上角切换旭日图和树状图。升级时退出程序并保留自己的 `portable` 目录。
+
 ## 数据会去哪里
 
 | 操作 | 数据流向 |
@@ -50,6 +52,12 @@ Linux 和 macOS 可运行 `./target/release/squirreldisk` 打开界面，或用 
 可在可执行文件旁创建 `portable` 文件夹，或用 `SQUIRRELDISK_CONFIG_DIR` 指定本地配置目录。便携目录可能包含账号配置，请勿提交到仓库。系统右键菜单和命令行集成可在设置中手动启用。
 
 维护时请保留 `origin` 指向本仓库，`upstream` 指向 [adileo/squirreldisk](https://github.com/adileo/squirreldisk)。合并上游改动后重点检查启动任务、本地遍历、查重和打包脚本。Linux CI 使用 `strace` 检查命令行扫描是否出现 IPv4、IPv6 或外部网络工具调用。
+
+## 发布 Windows 绿色版
+
+在 GitHub Actions 选择 **Windows portable release → Run workflow**，分支使用 `main`，填写新的正整数修订号。工作流从 Cargo.toml 读取基础版本，例如版本 2.6.1 搭配修订号 2 会发布 `local-2.6.1-2`。也可以直接推送同格式的 Git 标签。两种方式选一种即可。发版前更新 `.github/portable-notes.md`。
+
+同一个 Windows 运行器测试、编译、打包并解压试运行，随后直接将 ZIP 和 SHA-256 校验文件上传到 Release。工作流不保存 Actions artifact 或编译缓存。普通分支推送不发布，原有 `v*` 标签仍用于跨平台打包。
 
 ## 许可
 

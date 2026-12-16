@@ -123,6 +123,10 @@ impl App {
         }
         x += nav + 12.0;
 
+        let gear = Rect::from_center_size(Pos2::new(bar.right() - 24.0, cy), Vec2::splat(nav));
+        let rs = Rect::from_center_size(Pos2::new(gear.left() - 18.0, cy), Vec2::splat(nav));
+        let right_limit = self.chart_switch(ui, rs.left() - 12.0, cy) - 12.0;
+
         // breadcrumb: ghost links
         let crumbs: Vec<(String, Option<View>)> = {
             let s = &self.sessions[si];
@@ -139,7 +143,6 @@ impl App {
         };
         let f_link = font(13.0);
         let f_last = bold(13.0);
-        let right_limit = bar.right() - 90.0;
         let mut shown = crumbs.clone();
         let widths = |v: &Vec<(String, Option<View>)>, p: &egui::Painter| -> f32 {
             v.iter().map(|(n, _)| p.layout_no_wrap(n.clone(), bold(13.0), Color32::WHITE).size().x.min(200.0) + 30.0).sum()
@@ -155,7 +158,8 @@ impl App {
         for (k, (name, target)) in shown.into_iter().enumerate() {
             let last = k + 1 == n;
             let fnt = if last { f_last.clone() } else { f_link.clone() };
-            let label = widgets::truncate(ui.painter(), &name, &fnt, 200.0);
+            let room = (right_limit - x) / (n - k) as f32 - 20.0;
+            let label = widgets::truncate(ui.painter(), &name, &fnt, room.min(200.0));
             let tw = ui.painter().layout_no_wrap(label.clone(), fnt.clone(), Color32::WHITE).size().x;
             let r = Rect::from_min_size(Pos2::new(x, cy - 11.0), Vec2::new(tw + 12.0, 22.0));
             let id = Id::new(("crumb", k));
@@ -185,13 +189,11 @@ impl App {
         }
 
         // right side
-        let gear = Rect::from_center_size(Pos2::new(bar.right() - 24.0, cy), Vec2::splat(nav));
         self.mark("settings", gear);
         if widgets::icon_button(ui, gear, Id::new("settings2"), Icon::Gear, &theme, true).clicked() {
             self.open_modal(Modal::Settings);
         }
         let scanning = self.sessions[si].is_scanning();
-        let rs = Rect::from_center_size(Pos2::new(gear.left() - 18.0, cy), Vec2::splat(nav));
         if widgets::icon_button(ui, rs, Id::new("rescan"), if scanning { Icon::Close } else { Icon::Refresh }, &theme, true).clicked() {
             if scanning {
                 self.sessions[si].progress.cancel.store(true, Ordering::Relaxed);
@@ -200,6 +202,48 @@ impl App {
                 self.start_session(t);
             }
         }
+    }
+
+    /// The two renderers share the current session and navigation history.
+    fn chart_switch(&mut self, ui: &mut Ui, right: f32, cy: f32) -> f32 {
+        let choices = [("sunburst", tr("Sunburst"), Icon::Sunburst), ("treemap", tr("Treemap"), Icon::Treemap)];
+        let theme = &self.theme;
+        let font = bold(12.5);
+        let text_width = |label: &str| ui.painter().layout_no_wrap(label.into(), font.clone(), theme.text).size().x;
+        let width = choices.iter().map(|(_, label, _)| text_width(label) + 44.0).fold(84.0, f32::max).min(144.0);
+        let size = Vec2::new(width * 2.0 + 4.0, 30.0);
+        let track = Rect::from_min_size(Pos2::new(right - size.x, cy - size.y / 2.0), size);
+        ui.painter().rect_filled(track, cr(9.0), theme.surface);
+        let treemap = self.settings.chart_style == "treemap";
+        for (i, (style, label, icon)) in choices.into_iter().enumerate() {
+            let selected = (i == 1) == treemap;
+            let id = Id::new(("view-switch", style));
+            let r = Rect::from_min_size(track.min + Vec2::new(2.0 + width * i as f32, 2.0), Vec2::new(width, 26.0));
+            let response = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label));
+            let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), 0.1);
+            let p = ui.painter();
+            let color = if selected { theme.text } else { lerp_color(theme.text_dim, theme.text, hover) };
+            let fill = if selected { lerp_color(theme.surface_hi, theme.accent, 0.28) } else { lerp_color(theme.surface, theme.surface_hi, hover * 0.55) };
+            p.rect_filled(r, cr(7.0), fill);
+            if response.has_focus() {
+                p.rect_stroke(r, cr(7.0), Stroke::new(1.5, theme.accent), egui::StrokeKind::Inside);
+            }
+            let text = widgets::truncate(p, label, &font, width - 38.0);
+            let galley = p.layout_no_wrap(text.clone(), font.clone(), color);
+            let left = r.center().x - (galley.size().x + 22.0) / 2.0;
+            widgets::draw_icon(p, icon, Rect::from_center_size(Pos2::new(left + 8.0, cy), Vec2::splat(16.0)), color);
+            p.galley(Pos2::new(left + 22.0, cy - galley.size().y / 2.0), galley, color);
+            if response.clicked() && !selected {
+                self.settings.chart_style = style.to_owned();
+                self.settings.save();
+                ui.ctx().request_repaint();
+            }
+            if text != label {
+                response.on_hover_text(label);
+            }
+        }
+        track.left()
     }
 
     fn chart_ui(&mut self, ui: &mut Ui, chart: Rect, panel: Rect, si: usize) {
