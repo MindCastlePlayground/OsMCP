@@ -32,7 +32,7 @@ pub enum Step {
     Move(Aim, f64),
     Down,
     Up,
-    Text(&'static str),
+    Text(String),
     Key(egui::Key),
     Scan(&'static str),
     WaitScan,
@@ -71,6 +71,34 @@ fn script(name: &str) -> Vec<Step> {
             }
             s.push(Wait(3.0));
         }
+        #[cfg(windows)]
+        "memory-alerts" => {
+            s.extend([Wait(1.5), Move(Aim::Mark("memory-high"), 0.25), Wait(1.3)]);
+            s.extend(click());
+            s.extend([Move(Aim::Frac(0.47, 0.29), 0.25), Wait(1.7), Move(Aim::Mark("memory-high"), 0.25)]);
+            s.extend(click());
+            s.extend([Move(Aim::Frac(0.47, 0.29), 0.25), Wait(1.5)]);
+        }
+        #[cfg(windows)]
+        "memory-guide" | "memory-help" => {
+            let query = std::env::var("MARKETING_DEMO_PROCESS").unwrap_or_else(|_| "explorer.exe".into());
+            s.extend([Wait(0.8), Move(Aim::Mark("memory-filter"), 0.2), Wait(0.1)]);
+            s.extend(click());
+            s.extend([Wait(0.15), Text(query), Move(Aim::Frac(0.47, 0.29), 0.2), Wait(1.9)]);
+            if name == "memory-help" {
+                for button in ["pin", "pause"] {
+                    s.extend([Move(Aim::Mark(button), 0.22), Wait(1.5)]);
+                    s.extend(click());
+                    s.extend([Move(Aim::Frac(0.83, 0.10), 0.2), Move(Aim::Mark(button), 0.2), Wait(1.5)]);
+                }
+                s.extend([Move(Aim::Frac(0.47, 0.29), 0.2), Wait(0.2), Key(egui::Key::Space), Wait(0.5), Move(Aim::Mark("pin"), 0.25)]);
+                s.extend(click());
+                s.push(Move(Aim::Frac(0.47, 0.29), 0.2));
+            } else {
+                s.push(Move(Aim::Mark("process-guide"), 0.25));
+            }
+            s.push(Wait(3.));
+        }
         // 1180 × 760. Pointer and keyboard inputs exercise the native memory UI.
         #[cfg(windows)]
         "memory" => {
@@ -82,12 +110,12 @@ fn script(name: &str) -> Vec<Step> {
             select(992., 32., 1.8);
             select(1105., 32., 0.6);
             select(693., 265., 1.3);
-            s.extend([Wait(0.15), Text("squirreldisk"), Wait(1.5)]);
-            s.extend([Move(Aim::Frac(0.84, 0.71), 0.22), Wait(0.1)]);
+            s.extend([Wait(0.15), Text("squirreldisk".into()), Wait(1.5)]);
+            s.extend([Move(Aim::Mark("inspect"), 0.22), Wait(0.1)]);
             s.extend(click());
             s.extend([Wait(1.5), Move(Aim::Frac(0.59, 0.35), 0.2), Wait(0.1)]);
             s.extend(click());
-            s.extend([Wait(0.15), Text("zzzz"), Wait(1.6), Move(Aim::Frac(0.36, 0.69), 0.2), Wait(0.1)]);
+            s.extend([Wait(0.15), Text("zzzz".into()), Wait(1.6), Move(Aim::Frac(0.36, 0.69), 0.2), Wait(0.1)]);
             s.extend(click());
             s.extend([Wait(0.45), Key(egui::Key::ArrowDown), Wait(1.8), Key(egui::Key::Escape), Wait(2.0)]);
         }
@@ -155,6 +183,7 @@ pub struct Director {
     step_start: f64,
     from: Pos2,
     pub pos: Pos2,
+    last_pointer: Option<Pos2>,
     pub pressed: bool,
     events: Vec<Event>,
     pub recording: bool,
@@ -245,6 +274,7 @@ impl Director {
             step_start: 0.0,
             from: Pos2::new(600.0, 420.0),
             pos: Pos2::new(600.0, 420.0),
+            last_pointer: None,
             pressed: false,
             events: Vec::new(),
             recording: false,
@@ -261,7 +291,11 @@ impl Director {
         raw.events.retain(|e| {
             !matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. } | Event::PointerGone | Event::MouseWheel { .. })
         });
-        raw.events.push(Event::PointerMoved(self.pos));
+        // Sending motion every frame would reset egui's tooltip timer during Wait.
+        if self.last_pointer != Some(self.pos) {
+            raw.events.push(Event::PointerMoved(self.pos));
+            self.last_pointer = Some(self.pos);
+        }
         raw.events.append(&mut self.events);
     }
 }

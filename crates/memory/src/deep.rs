@@ -2,11 +2,16 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA,
+    ERROR_INVALID_PARAMETER as WIN32_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE,
+};
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, MEM_RESERVE, MEMORY_BASIC_INFORMATION,
     VirtualQueryEx,
@@ -17,7 +22,8 @@ use windows_sys::Win32::System::ProcessStatus::{
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 const MAX_REGIONS: usize = 4096;
@@ -156,7 +162,7 @@ fn filetime_ticks(time: FILETIME) -> i64 {
     (((time.dwHighDateTime as u64) << 32) | time.dwLowDateTime as u64) as i64
 }
 
-fn process_times(handle: HANDLE) -> Result<(i64, i64), String> {
+fn process_times_native(handle: HANDLE) -> Result<(i64, i64), u32> {
     let (mut creation, mut exit, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
@@ -164,12 +170,98 @@ fn process_times(handle: HANDLE) -> Result<(i64, i64), String> {
         FILETIME::default(),
     );
     if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
-        return Err(format!(
-            "GetProcessTimes failed: {}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(unsafe { GetLastError() });
     }
     Ok((filetime_ticks(creation), filetime_ticks(exit)))
+}
+
+fn process_times(handle: HANDLE) -> Result<(i64, i64), String> {
+    process_times_native(handle).map_err(|code| {
+        format!(
+            "GetProcessTimes failed: {}",
+            std::io::Error::from_raw_os_error(code as i32)
+        )
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ImagePathError {
+    AccessDenied,
+    Exited,
+    Changed,
+    MissingIdentity,
+    System(u32),
+}
+
+fn image_path_error(code: u32) -> ImagePathError {
+    match code {
+        ERROR_ACCESS_DENIED => ImagePathError::AccessDenied,
+        _ => ImagePathError::System(code),
+    }
+}
+
+fn check_image_identity(handle: HANDLE, created: i64) -> Result<(), ImagePathError> {
+    let (actual, exit) = process_times_native(handle).map_err(image_path_error)?;
+    if exit != 0 {
+        return Err(ImagePathError::Exited);
+    }
+    if actual != created {
+        return Err(ImagePathError::Changed);
+    }
+    let mut code = 0;
+    if unsafe { GetExitCodeProcess(handle, &mut code) } == 0 {
+        return Err(image_path_error(unsafe { GetLastError() }));
+    }
+    if code != STILL_ACTIVE {
+        return Err(ImagePathError::Exited);
+    }
+    Ok(())
+}
+
+/// Query the Win32 image path for the specified process identity.
+pub fn image_path(pid: u32, created: i64) -> Result<PathBuf, ImagePathError> {
+    if created <= 0 {
+        return Err(ImagePathError::MissingIdentity);
+    }
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        let code = unsafe { GetLastError() };
+        return Err(if code == WIN32_INVALID_PARAMETER {
+            ImagePathError::Exited
+        } else {
+            image_path_error(code)
+        });
+    }
+    let handle = ProcessHandle(raw);
+    check_image_identity(handle.0, created)?;
+    // Windows paths can exceed MAX_PATH. Preserve the original UTF-16 units.
+    let mut capacity = 260usize;
+    loop {
+        let mut buffer = vec![0u16; capacity];
+        let mut length = capacity as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                handle.0,
+                PROCESS_NAME_WIN32,
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if ok != 0 {
+            check_image_identity(handle.0, created)?;
+            if length == 0 || length as usize >= buffer.len() {
+                return Err(ImagePathError::System(ERROR_INVALID_DATA));
+            }
+            return Ok(std::ffi::OsString::from_wide(&buffer[..length as usize]).into());
+        }
+        let code = unsafe { GetLastError() };
+        // A target may exit while the image is being queried.
+        check_image_identity(handle.0, created)?;
+        if code != ERROR_INSUFFICIENT_BUFFER || capacity >= 65_536 {
+            return Err(image_path_error(code));
+        }
+        capacity = (capacity * 2).min(65_536);
+    }
 }
 
 fn open_checked(pid: u32, created: i64) -> Result<ProcessHandle, String> {
@@ -529,6 +621,50 @@ mod tests {
         assert!(!raw.is_null());
         let handle = ProcessHandle(raw);
         process_times(handle.0).unwrap().0
+    }
+
+    #[test]
+    fn image_path_own_process_and_identity() {
+        let created = self_created();
+        assert_eq!(
+            image_path(std::process::id(), created).unwrap(),
+            std::env::current_exe().unwrap()
+        );
+        assert_eq!(
+            image_path(std::process::id(), created - 1),
+            Err(ImagePathError::Changed)
+        );
+        assert_eq!(
+            image_path(std::process::id(), 0),
+            Err(ImagePathError::MissingIdentity)
+        );
+        assert_eq!(
+            image_path_error(ERROR_ACCESS_DENIED),
+            ImagePathError::AccessDenied
+        );
+        assert_eq!(image_path_error(12345), ImagePathError::System(12345));
+    }
+
+    #[test]
+    fn image_path_exited_process() {
+        use std::os::windows::io::AsRawHandle;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let handle = child.as_raw_handle() as HANDLE;
+        let created = process_times_native(handle).unwrap().0;
+        assert!(child.wait().unwrap().success());
+        assert_eq!(
+            check_image_identity(handle, created),
+            Err(ImagePathError::Exited)
+        );
+        assert_eq!(image_path(pid, created), Err(ImagePathError::Exited));
     }
 
     #[test]

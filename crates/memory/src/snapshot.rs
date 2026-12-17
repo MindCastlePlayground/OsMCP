@@ -61,6 +61,11 @@ pub struct Process {
     pub name: String,
     #[serde(skip)]
     pub created: i64,
+    /// Cumulative counters for local activity comparisons, never sent over MCP.
+    #[serde(skip)]
+    pub cpu_time_100ns: u64,
+    #[serde(skip)]
+    pub io_bytes: u64,
     pub private_ws_bytes: u64,
     pub ws_incl_shared_bytes: u64,
     pub private_commit_bytes: u64,
@@ -132,6 +137,8 @@ impl Snapshot {
                 pid: p.pid,
                 parent_pid: p.parent_pid,
                 created: p.create_time,
+                cpu_time_100ns: p.kernel_time.saturating_add(p.user_time),
+                io_bytes: p.io_read_bytes.saturating_add(p.io_write_bytes),
                 name: if redact {
                     String::new()
                 } else {

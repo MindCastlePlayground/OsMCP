@@ -1,4 +1,8 @@
 //! On-demand, read-only memory view. Sampling never blocks an egui frame.
+mod catalog;
+mod guide;
+mod location;
+
 use super::{
     app::{App, Screen},
     theme::{lerp_color, with_alpha, Theme},
@@ -80,7 +84,14 @@ fn violet(t: &Theme) -> Color32 {
         t.accent
     }
 }
-fn button(ui: &mut Ui, r: Rect, id: &str, text: &str, on: bool, t: &Theme) -> bool {
+fn warning(t: &Theme) -> Color32 {
+    if t.dark {
+        t.warn
+    } else {
+        lerp_color(t.warn, t.text, 0.47)
+    }
+}
+fn button(ui: &mut Ui, r: Rect, id: &str, text: &str, on: bool, t: &Theme) -> egui::Response {
     widgets::button(
         ui,
         r,
@@ -94,7 +105,6 @@ fn button(ui: &mut Ui, r: Rect, id: &str, text: &str, on: bool, t: &Theme) -> bo
         },
         t,
     )
-    .clicked()
 }
 type Check = Result<(deep::Verified, deep::Inspection), String>;
 type Pending<T> = Option<Receiver<Result<T, String>>>;
@@ -124,12 +134,18 @@ fn poll<T>(job: &mut Pending<T>) -> Option<Result<T, String>> {
 pub struct MemoryView {
     current: Option<Arc<Snapshot>>,
     baseline: Option<Arc<Snapshot>>,
+    redacted: bool,
+    process_scripts: u32,
+    location: location::Location,
+    guides: guide::Observations,
     pending: Pending<Snapshot>,
     error: Option<String>,
     next: Option<Instant>,
     paused: bool,
     series: VecDeque<(Instant, System)>,
     filter: String,
+    high_count: usize,
+    only_high: bool,
     order: Metric,
     indices: Vec<usize>,
     selected: Option<Identity>,
@@ -151,7 +167,12 @@ impl App {
         let width = (screen.width() - 810.).clamp(120., 330.);
         let area = rect(right - width, screen.top() + 16., width, 32.);
         let (track, changed) = widgets::chart_picker(
-            ui, Id::new("memory-chart"), area, &choices, &mut self.settings.memory_chart, &self.theme,
+            ui,
+            Id::new("memory-chart"),
+            area,
+            &choices,
+            &mut self.settings.memory_chart,
+            &self.theme,
         );
         if changed {
             self.settings.save();
@@ -159,16 +180,57 @@ impl App {
         if self.director.is_some() {
             let w = (track.width() - 4.) / choices.len() as f32;
             for (i, (name, _, _)) in choices.iter().enumerate() {
-                self.mark(*name, rect(track.left() + 2. + i as f32 * w, track.top(), w, track.height()));
+                self.mark(
+                    *name,
+                    rect(
+                        track.left() + 2. + i as f32 * w,
+                        track.top(),
+                        w,
+                        track.height(),
+                    ),
+                );
             }
         }
-        let view = self.memory.get_or_insert_with(Default::default);
-        if view.show(ui, screen, &self.theme, self.modal.is_none(), &self.settings.memory_chart) {
+        let view = self.memory.get_or_insert_with(|| MemoryView {
+            redacted: std::env::args_os().any(|s| s == "--redact"),
+            ..Default::default()
+        });
+        if view.show(
+            ui,
+            screen,
+            &self.theme,
+            self.modal.is_none(),
+            &self.settings.memory_chart,
+        ) {
             self.screen = Screen::Home;
+        }
+        if self.director.is_some() {
+            let selected = view.selected;
+            for name in ["memory-filter", "memory-high", "pin", "pause"] {
+                if let Some(response) = ui.ctx().read_response(Id::new(name)) {
+                    self.mark(name, response.rect);
+                }
+            }
+            if let Some(key) = selected {
+                for name in ["inspect", "process-guide"] {
+                    if let Some(response) = ui.ctx().read_response(Id::new((name, key))) {
+                        self.mark(name, response.rect);
+                    }
+                }
+            }
         }
     }
 }
 impl MemoryView {
+    pub(super) fn name_scripts(&self) -> u32 {
+        self.process_scripts | self.location.scripts()
+    }
+
+    pub(super) fn leave(&mut self) {
+        // Drop unconsumed actions when the user leaves the memory page.
+        self.location = location::Location::default();
+    }
+
     fn step(&mut self, ui: &Ui) {
         if let Some(r) = poll(&mut self.inspection) {
             self.details = Some(r)
@@ -180,6 +242,13 @@ impl MemoryView {
                     self.series.push_back((s.at, s.info.system));
                     while self.series.len() > 600 {
                         self.series.pop_front();
+                    }
+                    if !self.redacted {
+                        self.guides.observe(self.current.as_deref(), &s);
+                        self.process_scripts = s
+                            .rows
+                            .iter()
+                            .fold(0, |bits, p| bits | crate::i18n::scripts_of(&p.name));
                     }
                     self.current = Some(Arc::new(s));
                     self.sort();
@@ -193,7 +262,7 @@ impl MemoryView {
         }
         let now = Instant::now();
         if self.pending.is_none() && self.next.is_none_or(|n| now >= n) {
-            let hide = std::env::args().any(|s| s == "--redact");
+            let hide = self.redacted;
             self.pending = background(ui, move || Snapshot::capture(hide));
             self.next = Some(now + Duration::from_secs(1));
         }
@@ -207,18 +276,26 @@ impl MemoryView {
     fn sort(&mut self) {
         let Some(s) = &self.current else { return };
         let f = self.filter.trim().to_lowercase();
+        let pid = f.parse::<u32>().ok();
         self.indices.clear();
         self.indices.extend(
             s.rows
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| {
-                    f.is_empty()
-                        || p.name.to_lowercase().contains(&f)
-                        || p.pid.to_string().contains(&f)
+                .filter(|(_, p)| match pid {
+                    Some(pid) => p.pid == pid,
+                    None => f.is_empty() || p.name.to_lowercase().contains(&f),
                 })
                 .map(|(i, _)| i),
         );
+        self.high_count = 0;
+        if !self.redacted {
+            self.indices.retain(|&i| {
+                let high = self.guides.get(&s.rows[i]).is_some_and(guide::Note::high);
+                self.high_count += usize::from(high);
+                !self.only_high || high
+            });
+        }
         if self.order != Metric::PrivateWs || self.growth {
             self.indices.sort_unstable_by_key(|&i| {
                 let p = &s.rows[i];
@@ -251,7 +328,9 @@ impl MemoryView {
             local("‹  磁盘", "‹  Disks"),
             false,
             t,
-        ) {
+        )
+        .clicked()
+        {
             return true;
         }
         title(
@@ -300,7 +379,17 @@ impl MemoryView {
                 },
                 pinned,
                 t,
-            ) {
+            ).on_hover_text(if pinned {
+                local(
+                    "移除对照快照，隐藏提交和驻留变化。当前读数会保留。",
+                    "Remove the comparison snapshot and hide memory changes. Keep the current readings.",
+                )
+            } else {
+                local(
+                    "记住当前用量，方便之后查看各进程增加或释放了多少内存。\n列表按私有提交增量排序，选中进程还能查看私有驻留变化。",
+                    "Save current usage to see how much memory each process gains or releases.\nSort by private commit growth. Select a process to see its private working set change.",
+                )
+            }).clicked() {
                 self.baseline = if pinned { None } else { Some(s.clone()) };
                 self.growth = !pinned;
                 self.sort();
@@ -316,7 +405,17 @@ impl MemoryView {
                 },
                 self.paused,
                 t,
-            ) || active
+            ).on_hover_text(if self.paused {
+                local(
+                    "恢复每秒刷新，保留已设的基线。也可按空格键。",
+                    "Resume one-second updates and keep any baseline. Shortcut: Space.",
+                )
+            } else {
+                local(
+                    "暂停图表和列表的自动刷新，进程仍在运行。点「继续」或按空格键恢复。",
+                    "Pause chart and list updates. Processes keep running. Click Resume or press Space to refresh again.",
+                )
+            }).clicked() || active
                 && !ui.ctx().egui_wants_keyboard_input()
                 && ui.input(|i| i.key_pressed(Key::Space))
             {
@@ -447,11 +546,24 @@ impl MemoryView {
             let inner = if donut { radius * 0.69 } else { 0.0 };
             let mut mesh = egui::Mesh::default();
             for (arc, fill) in [(0.0..split, color), (split..tau, track)] {
-                super::sunburst::mesh_sector(&mut mesh, center, inner..radius, arc, fill, p.pixels_per_point());
+                super::sunburst::mesh_sector(
+                    &mut mesh,
+                    center,
+                    inner..radius,
+                    arc,
+                    fill,
+                    p.pixels_per_point(),
+                );
             }
             p.add(egui::Shape::mesh(mesh));
             if donut {
-                p.text(center, Align2::CENTER_CENTER, format!("{:.1}%", 100. * pct), bold(15.), t.text);
+                p.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    format!("{:.1}%", 100. * pct),
+                    bold(15.),
+                    t.text,
+                );
             }
             return;
         }
@@ -567,6 +679,7 @@ impl MemoryView {
         let input = ui.put(
             search.shrink2(vec2(9., 5.)),
             egui::TextEdit::singleline(&mut self.filter)
+                .id(Id::new("memory-filter"))
                 .font(font(13.))
                 .text_color(t.text)
                 .frame(egui::Frame::NONE)
@@ -576,6 +689,27 @@ impl MemoryView {
             input.request_focus();
         }
         let mut reset = input.changed();
+        if self.high_count > 0 || self.only_high {
+            let text = format!("{}  {}", local("高于参考", "Above ref."), self.high_count);
+            if widgets::button(
+                ui,
+                rect(search.left() - 146., search.top(), 136., search.height()),
+                Id::new("memory-high"),
+                &text,
+                Some(Icon::Warning),
+                if self.only_high { BtnStyle::Primary } else { BtnStyle::Subtle },
+                t,
+            )
+            .on_hover_text(if self.only_high {
+                local("取消筛选，显示所有匹配的进程", "Show all matching processes.")
+            } else {
+                local("只看私有驻留高于当前参考值的进程。选中一项可查看原因和建议。", "Show only matching processes above their private working set reference. Select one for possible causes and advice.")
+            })
+            .clicked() {
+                self.only_high = !self.only_high;
+                reset = true;
+            }
+        }
         let delta_col = self.baseline.is_some();
         let col = if wide { 116. } else { 96. };
         let cols = [
@@ -649,7 +783,14 @@ impl MemoryView {
             ui.painter().text(
                 r.center(),
                 Align2::CENTER_CENTER,
-                local("没有匹配的进程", "No matching processes"),
+                if self.only_high {
+                    local(
+                        "当前结果中没有高于参考的进程",
+                        "No matching processes above reference",
+                    )
+                } else {
+                    local("没有匹配的进程", "No matching processes")
+                },
                 font(15.),
                 t.text_dim,
             );
@@ -660,8 +801,11 @@ impl MemoryView {
                 local("清除筛选", "Clear filter"),
                 false,
                 t,
-            ) {
+            )
+            .clicked()
+            {
                 self.filter.clear();
+                self.only_high = false;
                 self.sort()
             }
             return;
@@ -732,16 +876,27 @@ impl MemoryView {
                     } else {
                         &q.name
                     };
+                    let guide = self.guides.get(q);
+                    let high = guide.is_some_and(guide::Note::high);
+                    let name_right = name_end - if high { 22. } else { 5. };
+                    if high {
+                        widgets::draw_icon(
+                            ui.painter(),
+                            Icon::Warning,
+                            Rect::from_center_size(pos2(name_end - 11., mid), vec2(15., 15.)),
+                            warning(t),
+                        );
+                    }
                     let clipped = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect(
                         x,
                         mid - height * 0.5,
-                        (name_end - x - 5.).max(1.),
+                        (name_right - x).max(1.),
                         height,
                     )));
                     clipped.text(
                         pos2(x, mid - 7.),
                         Align2::LEFT_CENTER,
-                        widgets::truncate(&clipped, name, &bold(13.), name_end - x - 5.),
+                        widgets::truncate(&clipped, name, &bold(13.), name_right - x),
                         bold(13.),
                         t.text,
                     );
@@ -752,7 +907,19 @@ impl MemoryView {
                         font(10.8),
                         t.text_dim,
                     );
-                    resp.on_hover_text(format!("{}   ·   PID {}", name, q.pid));
+                    resp.on_hover_ui(|ui| {
+                        ui.set_max_width(320.);
+                        ui.strong(format!("{}   ·   PID {}", name, q.pid));
+                        if let Some(guide) = guide {
+                            if guide.high() {
+                                ui.label(local(
+                                    "私有驻留高于参考值",
+                                    "Private working set above reference",
+                                ));
+                            }
+                            ui.label(guide.row_hint());
+                        }
+                    });
                     for i in 0..num {
                         let right = name_end + (i + 1) as f32 * col;
                         if delta_col && i == num - 1 {
@@ -826,6 +993,13 @@ impl MemoryView {
         let selected = self
             .selected
             .and_then(|key| s.rows.iter().find(|p| p.key() == key));
+        let note = selected.and_then(|q| self.guides.get(q));
+        let kernel_entry = selected.is_some_and(|q| q.name.eq_ignore_ascii_case("Registry"))
+            || note.is_some_and(guide::Note::system_entry);
+        let lookup = selected
+            .filter(|_| !self.redacted && !kernel_entry)
+            .map(Process::key);
+        self.location.select(ui, lookup);
         let body = r.shrink2(vec2(4., 10.));
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
             egui::ScrollArea::vertical()
@@ -834,11 +1008,6 @@ impl MemoryView {
                 .show(ui, |ui| {
                     let start = ui.cursor().min.y;
                     let mut y = start + 17.;
-                    let row = |y: &mut f32, k: &str, v: String, c: Color32| {
-                        label(ui, x, *y, k, 12.5, t.text_dim);
-                        value(ui, end, *y, v, 12.5, c);
-                        *y += 24.;
-                    };
                     if let Some(q) = selected {
                         let name = if q.name.is_empty() {
                             local("进程详情", "Process details")
@@ -879,13 +1048,41 @@ impl MemoryView {
                             12.,
                             t.text_dim,
                         );
-                        y += 26.;
-                        row(
-                            &mut y,
-                            local("私有驻留", "Private WS"),
-                            size(q.private_ws_bytes),
-                            accent(t),
-                        );
+                        y += 16.;
+                        if kernel_entry {
+                            label(
+                                ui,
+                                x,
+                                y + 7.,
+                                local(
+                                    "系统内存条目，无独立程序文件",
+                                    "System entry · no separate executable",
+                                ),
+                                11.5,
+                                t.text_dim,
+                            );
+                            y += 24.;
+                        } else if !self.redacted {
+                            y = self.location.show(ui, rect(x, y, end - x, 0.), t);
+                        }
+                        if let Some(note) = note {
+                            y = note.show(ui, rect(x, y, end - x, 0.), t, q, s);
+                        } else {
+                            y += 10.;
+                        }
+                        let row = |y: &mut f32, k: &str, v: String, c: Color32| {
+                            label(ui, x, *y, k, 12.5, t.text_dim);
+                            value(ui, end, *y, v, 12.5, c);
+                            *y += 24.;
+                        };
+                        if note.is_none() || q.name.eq_ignore_ascii_case("System") {
+                            row(
+                                &mut y,
+                                local("私有驻留", "Private WS"),
+                                size(q.private_ws_bytes),
+                                accent(t),
+                            );
+                        }
                         row(
                             &mut y,
                             local("私有提交", "Private commit"),
@@ -964,7 +1161,7 @@ impl MemoryView {
                         if widgets::button_ex(
                             ui,
                             rect(x, y, end - x, 32.),
-                            Id::new("inspect"),
+                            Id::new(("inspect", q.key())),
                             if busy {
                                 local("正在检查…", "Inspecting…")
                             } else {

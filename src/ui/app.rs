@@ -608,6 +608,12 @@ impl App {
     fn fonts_for_names(&mut self, ctx: &egui::Context) {
         use crate::i18n::scripts_of;
         let mut scripts = self.volumes.iter().fold(0, |bits, v| bits | scripts_of(&v.name));
+        #[cfg(windows)]
+        if self.screen == Screen::Memory {
+            if let Some(view) = &self.memory {
+                scripts |= view.name_scripts();
+            }
+        }
         for s in self.sessions.iter_mut() {
             let t = s.tree.read().unwrap();
             // nodes are only ever appended: each name is checked once
@@ -882,6 +888,8 @@ fn apply_fs_changes(tree: &SharedTree, paths: Vec<PathBuf>) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
+        let was_memory = self.screen == Screen::Memory;
         #[cfg(target_os = "macos")]
         match super::macos::traffic_lights(frame) {
             Some(Some(c)) => self.chrome = c,
@@ -978,6 +986,13 @@ impl eframe::App for App {
                 if self.sessions[i].go_up() {
                     self.sfx(Sfx::BlipDown);
                 }
+            }
+        }
+
+        #[cfg(windows)]
+        if was_memory && self.screen != Screen::Memory {
+            if let Some(view) = &mut self.memory {
+                view.leave();
             }
         }
 
