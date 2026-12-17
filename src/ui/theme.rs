@@ -287,10 +287,10 @@ impl Theme {
         lerp_color(c(a[0], a[1], a[2]), c(b[0], b[1], b[2]), f)
     }
 
-    /// Aggregates ("smaller items", "smaller files"): a shade just darker than the background.
+    /// Neutral fill distinct from unused chart space in both light and dark themes.
     pub fn aggregate_color(&self) -> Color32 {
         let bg = lerp_color(self.bg_top, self.bg_bottom, 0.5);
-        lerp_color(bg, Color32::BLACK, if self.dark { 0.14 } else { 0.07 })
+        lerp_color(bg, self.text_dim, if self.dark { 0.45 } else { 0.32 })
     }
 
     /// Final colour of a segment given its angular midpoint and depth.

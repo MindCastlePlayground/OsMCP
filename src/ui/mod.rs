@@ -18,3 +18,8 @@ pub mod dupes;
 pub mod macos;
 pub mod director;
 pub mod treemap;
+
+pub const DESKTOP_VERSION: &str = match option_env!("OSMCP_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};

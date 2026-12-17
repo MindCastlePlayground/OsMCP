@@ -154,6 +154,8 @@
   "Chart style": "Gaya bagan",
   "Rings (sunburst) or nested boxes (treemap)": "Cincin (sunburst) atau kotak bersarang (treemap)",
   "Sunburst": "Sunburst",
+  "Pie chart": "Diagram pai",
+  "Doughnut": "Donat",
   "Treemap": "Treemap",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… melalui rclone.",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "SquirrelDisk terhubung ke lebih dari 70 penyedia penyimpanan melalui rclone, alat sumber terbuka gratis. Pasang dengan satu klik: rclone disimpan di folder milik SquirrelDisk dan tidak perlu hak admin.",

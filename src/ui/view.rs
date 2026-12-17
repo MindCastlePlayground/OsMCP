@@ -4,7 +4,7 @@ use super::app::{App, CtxMenu, DeleteItem, Modal, Screen, Target};
 use super::fx::Drag;
 use super::shader;
 use super::sunburst::{self, Geometry, SegKind, SegStyle, View};
-use super::theme::{lerp_color, lighten, with_alpha, Theme};
+use super::theme::{lerp_color, lighten, with_alpha};
 use super::widgets::{self, bold, cr, display, font, BtnStyle, Icon};
 use crate::i18n::{tr, tr_status, trf};
 use crate::safety::{Os, Rules};
@@ -204,43 +204,18 @@ impl App {
         }
     }
 
-    /// The two renderers share the current session and navigation history.
     fn chart_switch(&mut self, ui: &mut Ui, right: f32, cy: f32) -> f32 {
-        let choices = [("sunburst", tr("Sunburst"), Icon::Sunburst), ("treemap", tr("Treemap"), Icon::Treemap)];
-        let theme = &self.theme;
-        let font = bold(12.5);
-        let text_width = |label: &str| ui.painter().layout_no_wrap(label.into(), font.clone(), theme.text).size().x;
-        let width = choices.iter().map(|(_, label, _)| text_width(label) + 44.0).fold(84.0, f32::max).min(144.0);
-        let size = Vec2::new(width * 2.0 + 4.0, 30.0);
-        let track = Rect::from_min_size(Pos2::new(right - size.x, cy - size.y / 2.0), size);
-        ui.painter().rect_filled(track, cr(9.0), theme.surface);
-        let treemap = self.settings.chart_style == "treemap";
-        for (i, (style, label, icon)) in choices.into_iter().enumerate() {
-            let selected = (i == 1) == treemap;
-            let id = Id::new(("view-switch", style));
-            let r = Rect::from_min_size(track.min + Vec2::new(2.0 + width * i as f32, 2.0), Vec2::new(width, 26.0));
-            let response = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label));
-            let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), 0.1);
-            let p = ui.painter();
-            let color = if selected { theme.text } else { lerp_color(theme.text_dim, theme.text, hover) };
-            let fill = if selected { lerp_color(theme.surface_hi, theme.accent, 0.28) } else { lerp_color(theme.surface, theme.surface_hi, hover * 0.55) };
-            p.rect_filled(r, cr(7.0), fill);
-            if response.has_focus() {
-                p.rect_stroke(r, cr(7.0), Stroke::new(1.5, theme.accent), egui::StrokeKind::Inside);
-            }
-            let text = widgets::truncate(p, label, &font, width - 38.0);
-            let galley = p.layout_no_wrap(text.clone(), font.clone(), color);
-            let left = r.center().x - (galley.size().x + 22.0) / 2.0;
-            widgets::draw_icon(p, icon, Rect::from_center_size(Pos2::new(left + 8.0, cy), Vec2::splat(16.0)), color);
-            p.galley(Pos2::new(left + 22.0, cy - galley.size().y / 2.0), galley, color);
-            if response.clicked() && !selected {
-                self.settings.chart_style = style.to_owned();
-                self.settings.save();
-                ui.ctx().request_repaint();
-            }
-            if text != label {
-                response.on_hover_text(label);
+        let choices = widgets::disk_charts();
+        let width = if ui.ctx().content_rect().width() < 960.0 { 160.0 } else { right * 0.48 };
+        let area = Rect::from_min_size(Pos2::new(right - width, cy - 15.0), Vec2::new(width, 30.0));
+        let (track, changed) = widgets::chart_picker(ui, Id::new("view-switch"), area, &choices, &mut self.settings.chart_style, &self.theme);
+        if changed {
+            self.settings.save();
+        }
+        if self.director.is_some() {
+            let w = (track.width() - 4.0) / choices.len() as f32;
+            for (i, (name, _, _)) in choices.iter().enumerate() {
+                self.mark(*name, Rect::from_min_size(track.min + Vec2::new(2.0 + w * i as f32, 0.0), Vec2::new(w, track.height())));
             }
         }
         track.left()
@@ -248,9 +223,15 @@ impl App {
 
     fn chart_ui(&mut self, ui: &mut Ui, chart: Rect, panel: Rect, si: usize) {
         let theme = self.theme.clone();
-        let rings = self.settings.rings.clamp(3, 9);
-        let radius = (chart.width().min(chart.height()) / 2.0 - 18.0).max(60.0);
-        let geo = Geometry::new(chart.center(), radius, rings);
+        let pie = self.settings.chart_style == "pie";
+        let donut = self.settings.chart_style == "donut";
+        let rings = if pie || donut { 1 } else { self.settings.rings.clamp(3, 9) };
+        let mut plot = chart;
+        if pie {
+            plot.max.y -= 34.0;
+        }
+        let radius = (plot.width().min(plot.height()) / 2.0 - 18.0).max(60.0);
+        let geo = Geometry::new(plot.center(), radius, rings, if pie { 0.0 } else if donut { 0.55 } else { 0.2 });
         self.sessions[si].geo = Some(geo);
         let dragging_node = self.drag.as_ref().filter(|d| d.session == si).map(|d| d.node);
         let modal_open = self.modal.is_some() || self.ctx_menu.is_some();
@@ -271,14 +252,18 @@ impl App {
             let t = s.tree.read().unwrap();
             let free = if s.view == View::node(t.root) && matches!(s.target, Target::Volume(_)) { s.free_space } else { 0 };
             // include free space (MB resolution) so the slice follows deletions
-            let sig = (t.version ^ (free >> 20).rotate_left(40), s.view, rings, radius as i32, theme.name.to_string());
+            let sig = (t.version ^ (free >> 20).rotate_left(40), s.view, if pie { 0 } else { rings }, radius as i32, theme.name.to_string());
             let view_changed = sig.1 != s.layout_sig.1 || sig.2 != s.layout_sig.2 || sig.4 != s.layout_sig.4;
             let interval = if s.is_scanning() { 160 } else { 30 };
             if sig != s.layout_sig && (view_changed || s.last_layout.elapsed().as_millis() > interval) {
                 let segs = sunburst::layout(&t, s.view, &geo, rings, &theme, free);
                 drop(t);
-                let intro = s.intro && !s.is_scanning();
-                s.anim.set_target(&segs, intro || s.intro);
+                let intro = s.intro;
+                if sig.2 != s.layout_sig.2 {
+                    // Old depths would otherwise animate outside the new radius.
+                    s.anim = Default::default();
+                }
+                s.anim.set_target(&segs, intro);
                 s.intro = false;
                 s.layout_sig = sig;
                 s.last_layout = Instant::now();
@@ -385,10 +370,13 @@ impl App {
         let draw = s.anim.draw_list();
         let mut verts = std::mem::take(&mut s.verts);
         let mut idx = std::mem::take(&mut s.idx);
+        let mut cpu = self.gl.is_none().then(egui::Mesh::default);
         let scanning = s.is_scanning();
         sunburst::build_vertices(
             &draw,
             &geo,
+            ui.painter().pixels_per_point(),
+            cpu.as_mut(),
             |a| {
                 let mut flags = 0.0;
                 if let SegKind::Node(k) = a.kind {
@@ -413,15 +401,33 @@ impl App {
             &mut idx,
         );
         let hovered_anim = s.hovered_key.and_then(|k| s.anim.anims.get(&k)).filter(|a| a.d > 0.5).cloned();
-        let center_anim_color = s.anim.anims.get(&s.view.key()).map(|a| a.color);
         let view = s.view;
         let center_label = view_label(&t, view);
         let center_size = sunburst::view_size(&t, view);
-        let hovered_label = hovered_anim.as_ref().map(|a| match a.kind {
-            SegKind::Group { count, .. } => (trf("{count} smaller items", &[("count", &fmt_count(count as u64))]), a.size),
-            SegKind::Free => (tr("Free space").to_string(), a.size),
-            _ => (if t.is_alive(a.node) { node_label(&t, a.node) } else { String::new() }, a.size),
-        });
+        let capacity = center_size.saturating_add(if view == View::node(root) && matches!(s.target, Target::Volume(_)) { s.free_space } else { 0 });
+        let label = |a: &sunburst::Anim| match a.kind {
+            SegKind::Group { count, .. } => trf("{count} smaller items", &[("count", &fmt_count(count as u64))]),
+            SegKind::Free => tr("Free space").to_string(),
+            _ if t.is_alive(a.node) => node_label(&t, a.node),
+            _ => String::new(),
+        };
+        let hovered_label = hovered_anim.as_ref().map(|a| (label(a), a.size));
+        let mut slices = Vec::new();
+        if rings == 1 && capacity > 0 {
+            let distance = geo.r0 + (radius - geo.r0) * if pie { 0.64 } else { 0.50 };
+            for a in draw {
+                let span = a.a1 - a.a0;
+                if !a.alive || a.d < 0.99 || a.alpha < 0.94 || a.grow < 0.8 || span <= 0.0 {
+                    continue;
+                }
+                // Fit the caption inside a circle tangent to the nearest edge.
+                let room = (radius - distance).min(distance * (span * 0.5).min(TAU * 0.25).sin());
+                if room >= 28.0 {
+                    let pos = geo.point(distance, (a.a0 + a.a1) * 0.5);
+                    slices.push((pos, room, a.color, a.size, label(a)));
+                }
+            }
+        }
         drop(t);
 
         let screen = ui.ctx().content_rect();
@@ -435,25 +441,44 @@ impl App {
                 fx: self.settings.shader_fx,
             };
             ui.painter().with_clip_rect(chart.expand(30.0)).add(shader::callback(gl.clone(), Arc::new(frame), screen));
-        } else {
-            cpu_mesh(ui.painter(), &verts, &idx);
+        } else if let Some(mesh) = cpu {
+            ui.painter().add(Shape::mesh(mesh));
         }
-        let s = &mut self.sessions[si];
         s.verts = verts;
         s.idx = idx;
 
-        // --- center label
         let p = ui.painter();
         let r0 = geo.r0;
-        let _ = center_anim_color;
+        for (pos, room, c, size, label) in slices {
+            let rgb = egui::Rgba::from(c);
+            let luma = 0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b();
+            let ink = if luma > 0.20 { Color32::from_rgb(22, 16, 36) } else { Color32::WHITE };
+            let offset = if room >= 36.0 { 9.0 } else { 0.0 };
+            if offset > 0.0 {
+                let name = widgets::truncate(p, &label, &font(12.5), room * 1.65);
+                p.text(pos - Vec2::new(0.0, offset), Align2::CENTER_CENTER, name, font(12.5), ink);
+            }
+            let percent = format!("{:.1}%", 100.0 * size as f64 / capacity as f64);
+            p.text(pos + Vec2::new(0.0, offset), Align2::CENTER_CENTER, percent, bold(13.5), ink);
+        }
+
+        let focused = hovered_label.is_some();
         let (title, size) = hovered_label.unwrap_or((center_label, center_size));
         let size_txt = fmt_size(size);
-        let fs = (r0 * 0.42).clamp(14.0, 34.0);
-        let g = p.layout_no_wrap(size_txt.clone(), display(fs), theme.text);
-        let fs = if g.size().x > r0 * 1.7 { fs * r0 * 1.7 / g.size().x } else { fs };
-        p.text(geo.center - Vec2::new(0.0, fs * 0.22), Align2::CENTER_CENTER, size_txt, display(fs), theme.text);
-        let name = widgets::truncate(p, &title, &font(12.0), r0 * 1.6);
-        p.text(geo.center + Vec2::new(0.0, fs * 0.55), Align2::CENTER_CENTER, name, font(12.0), theme.text_dim);
+        let share = if focused && capacity > 0 { format!("  ·  {:.1}%", 100.0 * size as f64 / capacity as f64) } else { String::new() };
+        if pie {
+            let name = widgets::truncate(p, &title, &bold(14.0), (chart.width() - 225.0).max(80.0));
+            let caption = format!("{name}   ·   {size_txt}{share}");
+            p.text(Pos2::new(chart.center().x, chart.bottom() - 19.0), Align2::CENTER_CENTER, caption, bold(14.0), theme.text);
+        } else {
+            let fs = (r0 * 0.42).clamp(14.0, 34.0);
+            let g = p.layout_no_wrap(size_txt.clone(), display(fs), theme.text);
+            let fs = if g.size().x > r0 * 1.7 { fs * r0 * 1.7 / g.size().x } else { fs };
+            p.text(geo.center - Vec2::new(0.0, fs * 0.26), Align2::CENTER_CENTER, size_txt, display(fs), theme.text);
+            let label = if donut { format!("{title}{share}") } else { title };
+            let name = widgets::truncate(p, &label, &font(12.0), r0 * 1.6);
+            p.text(geo.center + Vec2::new(0.0, fs * 0.60), Align2::CENTER_CENTER, name, font(12.0), theme.text_dim);
+        }
 
         // --- scan status
         let s = &self.sessions[si];
@@ -468,7 +493,7 @@ impl App {
         } else if s.is_scanning() {
             let pr = &s.progress;
             let frac = pr.fraction();
-            // spinning arc around the center disc
+            let r0 = if pie { radius + 6.0 } else { r0 };
             let a0 = (self.time * 2.2) as f32;
             let pts: Vec<Pos2> = (0..=32).map(|i| geo.point(r0 - 5.0, a0 + i as f32 / 32.0 * 1.4)).collect();
             p.add(Shape::line(pts, Stroke::new(2.5, theme.accent2)));
@@ -998,27 +1023,5 @@ impl App {
                 }
             }
         }
-        let _ = TAU;
     }
 }
-
-/// CPU fallback when OpenGL shaders are unavailable.
-fn cpu_mesh(painter: &egui::Painter, verts: &[f32], idx: &[u32]) {
-    let mut mesh = egui::Mesh::default();
-    for v in verts.chunks_exact(sunburst::VERT_FLOATS) {
-        let a = v[5];
-        let shade = 1.0;
-        let c = Color32::from_rgba_premultiplied(
-            (v[2] * shade * a * 255.0) as u8,
-            (v[3] * shade * a * 255.0) as u8,
-            (v[4] * shade * a * 255.0) as u8,
-            (a * 255.0) as u8,
-        );
-        mesh.colored_vertex(Pos2::new(v[0], v[1]), c);
-    }
-    mesh.indices = idx.to_vec();
-    painter.add(Shape::mesh(mesh));
-}
-
-#[allow(dead_code)]
-fn _unused(_: &Theme) {}

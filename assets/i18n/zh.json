@@ -154,6 +154,8 @@
   "Chart style": "图表样式",
   "Rings (sunburst) or nested boxes (treemap)": "环形（旭日图）或嵌套方块（树状图）",
   "Sunburst": "旭日图",
+  "Pie chart": "饼图",
+  "Doughnut": "环形图",
   "Treemap": "树状图",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "通过 rclone 访问 Google Drive、Dropbox、OneDrive、S3、SFTP、WebDAV…",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "SquirrelDisk 通过免费开源工具 rclone 连接 70 多家存储服务商。一键即可安装：它会放在 SquirrelDisk 自己的文件夹中，无需管理员权限。",

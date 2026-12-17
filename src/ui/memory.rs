@@ -1,8 +1,8 @@
 //! On-demand, read-only memory view. Sampling never blocks an egui frame.
 use super::{
     app::{App, Screen},
-    theme::{with_alpha, Theme},
-    widgets::{self, bold, cr, font, BtnStyle},
+    theme::{lerp_color, with_alpha, Theme},
+    widgets::{self, bold, cr, font, BtnStyle, Icon},
 };
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, Sense, Stroke, Ui};
 use osmcp_memory::{deep, Delta, Identity, Metric, Process, Snapshot, System};
@@ -141,8 +141,29 @@ pub struct MemoryView {
 impl App {
     pub fn memory_ui(&mut self, ui: &mut Ui, screen: Rect) {
         self.window_drag_area(ui, rect(screen.left(), screen.top(), screen.width(), 60.));
+        let choices = [
+            ("trend", local("趋势图", "Trend"), Icon::Trend),
+            ("pie", local("饼图", "Pie chart"), Icon::Pie),
+            ("donut", local("环形图", "Doughnut"), Icon::Donut),
+        ];
+        let pad = if screen.width() < 980. { 16. } else { 26. };
+        let right = screen.right() - pad - 236.;
+        let width = (screen.width() - 810.).clamp(120., 330.);
+        let area = rect(right - width, screen.top() + 16., width, 32.);
+        let (track, changed) = widgets::chart_picker(
+            ui, Id::new("memory-chart"), area, &choices, &mut self.settings.memory_chart, &self.theme,
+        );
+        if changed {
+            self.settings.save();
+        }
+        if self.director.is_some() {
+            let w = (track.width() - 4.) / choices.len() as f32;
+            for (i, (name, _, _)) in choices.iter().enumerate() {
+                self.mark(*name, rect(track.left() + 2. + i as f32 * w, track.top(), w, track.height()));
+            }
+        }
         let view = self.memory.get_or_insert_with(Default::default);
-        if view.show(ui, screen, &self.theme, self.modal.is_none()) {
+        if view.show(ui, screen, &self.theme, self.modal.is_none(), &self.settings.memory_chart) {
             self.screen = Screen::Home;
         }
     }
@@ -216,7 +237,7 @@ impl MemoryView {
             self.selected = self.indices.first().map(|&i| s.rows[i].key());
         }
     }
-    fn show(&mut self, ui: &mut Ui, r: Rect, t: &Theme, active: bool) -> bool {
+    fn show(&mut self, ui: &mut Ui, r: Rect, t: &Theme, active: bool, chart: &str) -> bool {
         self.step(ui);
         let pad = if r.width() < 980. { 16. } else { 26. };
         let x = r.left() + pad;
@@ -341,6 +362,7 @@ impl MemoryView {
                 t,
                 commit,
                 &s,
+                chart,
             );
         }
         top += ch + gap;
@@ -350,7 +372,7 @@ impl MemoryView {
         self.sidebar(ui, rect(end - side, top, side, h), t, &s);
         false
     }
-    fn chart(&self, ui: &mut Ui, r: Rect, t: &Theme, commit: bool, s: &Snapshot) {
+    fn chart(&self, ui: &mut Ui, r: Rect, t: &Theme, commit: bool, s: &Snapshot, chart: &str) {
         let p = ui.painter();
         p.rect_filled(r, cr(14.), t.surface);
         let sys = s.info.system;
@@ -378,7 +400,9 @@ impl MemoryView {
         let color = if pct > 0.9 { t.warn } else { c };
         p.circle_filled(pos2(x + 4., y), 4., color);
         title(ui, x + 16., y, name, 14., t.text);
-        value(ui, end, y, format!("{:.1}%", 100. * pct), 15., color);
+        if chart != "donut" {
+            value(ui, end, y, format!("{:.1}%", 100. * pct), 15., color);
+        }
         let base = r.bottom() - 20.;
         let num = if r.width() < 460. { 22. } else { 27. };
         title(ui, x, y + 34., size(used), num, t.text);
@@ -412,6 +436,25 @@ impl MemoryView {
             14.,
             color,
         );
+        if matches!(chart, "pie" | "donut") {
+            let donut = chart == "donut";
+            let radius = (r.height() - 44.) * 0.5;
+            let center = pos2(x + (end - x) * 0.68, r.top() + radius + 10.);
+            let track = lerp_color(t.surface, t.text_dim, 0.26);
+            let fraction = pct.clamp(0., 1.) as f32;
+            let tau = std::f32::consts::TAU;
+            let split = fraction * tau;
+            let inner = if donut { radius * 0.69 } else { 0.0 };
+            let mut mesh = egui::Mesh::default();
+            for (arc, fill) in [(0.0..split, color), (split..tau, track)] {
+                super::sunburst::mesh_sector(&mut mesh, center, inner..radius, arc, fill, p.pixels_per_point());
+            }
+            p.add(egui::Shape::mesh(mesh));
+            if donut {
+                p.text(center, Align2::CENTER_CENTER, format!("{:.1}%", 100. * pct), bold(15.), t.text);
+            }
+            return;
+        }
         let track = rect(x, base - 16., end - x, 4.);
         p.rect_filled(track, cr(2.), t.stroke);
         p.rect_filled(

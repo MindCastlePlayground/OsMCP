@@ -56,32 +56,29 @@ I vec4 v_polar;
 I vec4 v_params;
 I vec2 v_pos;
 
-float hash(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-}
-
 bool has_flag(float flags, float f) {
     return mod(floor(flags / f), 2.0) > 0.5;
 }
 
 void main() {
     float hover = v_params.x;
-    float flags = v_params.y;
-    float r = v_params.z;
-    float seed = v_params.w;
+    float flags = floor(v_params.y + 0.5);
     bool center = has_flag(flags, 4.0);
+    vec2 q = v_pos - u_center;
+    float r = length(q);
+    float d_rad = v_params.w - r;
+    if (v_params.z > 0.0) d_rad = min(d_rad, r - v_params.z);
 
-    // distance to the four edges, in points
-    float d_side = min(v_polar.x, v_polar.y) * r;
-    float d_rad = min(v_polar.z, v_polar.w);
-    float d = center ? v_polar.w : min(d_side, d_rad);
-
-    // analytic anti-aliasing with a thin gap between segments
-    float gap = center ? 0.0 : 0.55;
+    // The mesh ends at the two bounding rays. Past a ray's origin,
+    // the closest point is the origin itself, not the opposite ray.
+    float start = dot(q, vec2(v_polar.y, -v_polar.x)) < 0.0 ? r : abs(dot(q, v_polar.xy));
+    float end = dot(q, vec2(-v_polar.w, v_polar.z)) < 0.0 ? r : abs(dot(q, v_polar.zw));
+    float d_side = has_flag(flags, 32.0) ? 1e6 : min(start, end);
     float px = 1.0 / u_ppp;
-    float aa = smoothstep(gap - px * 0.5, gap + px * 0.9, d);
+    float gap = center ? 0.0 : 0.45;
+    float d = min(d_rad, d_side);
+    float aa = smoothstep(-0.78 * px, 0.78 * px, d_rad - gap)
+             * smoothstep(0.0, max(1.4 * px, 2.0 * gap), d_side);
 
     vec3 c = v_color.rgb;
     if (u_fx > 0.5) {
@@ -101,15 +98,14 @@ void main() {
     if (has_flag(flags, 1.0)) {
         float g = dot(c, vec3(0.299, 0.587, 0.114));
         c = mix(c, vec3(g), 0.75) * 0.7;
-        float stripe = step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y) / (9.0 * u_ppp) - u_time * 0.4));
+        float phase = (gl_FragCoord.x + gl_FragCoord.y) / (9.0 * u_ppp) - u_time * 0.4;
+        float stripe = smoothstep(0.25 - px / 9.0, 0.25 + px / 9.0, abs(fract(phase + 0.25) - 0.5));
         c = mix(c, c * 1.35, stripe * 0.5);
     }
     // item being dragged: dim ghost
     if (has_flag(flags, 2.0)) {
         c *= 0.55;
     }
-    // aggregates: subtle dotted texture
-
 
     float alpha = v_color.a * aa;
     FRAG = vec4(clamp(c, 0.0, 1.0) * alpha, alpha);

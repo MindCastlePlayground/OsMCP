@@ -72,8 +72,10 @@ pub struct Settings {
     pub volume: f32,
     pub shader_fx: bool,
     pub rings: usize,
-    /// "sunburst" (default) or "treemap".
+    /// "sunburst" (default), "pie", "donut" or "treemap".
     pub chart_style: String,
+    /// The memory cards share their own "trend", "pie" or "donut" mode.
+    pub memory_chart: String,
     pub watch_fs: bool,
     pub ssh_history: Vec<String>,
     pub backup_folder: Option<String>,
@@ -92,6 +94,7 @@ impl Default for Settings {
             shader_fx: true,
             rings: 6,
             chart_style: "sunburst".into(),
+            memory_chart: "trend".into(),
             watch_fs: true,
             ssh_history: Vec::new(),
             backup_folder: None,

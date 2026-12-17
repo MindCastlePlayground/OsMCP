@@ -154,6 +154,8 @@
   "Chart style": "வரைபட பாணி",
   "Rings (sunburst) or nested boxes (treemap)": "வளையங்கள் (சன்பர்ஸ்ட்) அல்லது உள்ளமைந்த பெட்டிகள் (ட்ரீமேப்)",
   "Sunburst": "சன்பர்ஸ்ட்",
+  "Pie chart": "வட்ட விளக்கப்படம்",
+  "Doughnut": "வளைய விளக்கப்படம்",
   "Treemap": "ட்ரீமேப்",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… rclone மூலம்.",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "SquirrelDisk இலவசத் திறந்த மூலக் கருவியான rclone மூலம் 70+ சேமிப்பக வழங்குநர்களை அணுகுகிறது. ஒரே கிளிக்கில் நிறுவுங்கள்: இது SquirrelDisk-இன் சொந்தக் கோப்புறையில் சேமிக்கப்படும், நிர்வாகி அனுமதி தேவையில்லை.",

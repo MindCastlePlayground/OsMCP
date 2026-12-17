@@ -52,6 +52,25 @@ fn click() -> Vec<Step> {
 fn script(name: &str) -> Vec<Step> {
     let mut s = Vec::new();
     match name {
+        "charts" => {
+            s.extend([Scan("/"), WaitScan, Wait(0.6)]);
+            for aim in [Aim::Mark("pie"), Aim::Node("Users"), Aim::Mark("donut"), Aim::Mark("treemap"), Aim::Mark("sunburst")] {
+                s.extend([Move(aim, 0.2), Wait(0.12)]);
+                s.extend(click());
+                s.push(Wait(1.55));
+            }
+            s.push(Wait(4.0));
+        }
+        #[cfg(windows)]
+        "memory-charts" => {
+            s.push(Wait(0.6));
+            for chart in ["pie", "donut", "trend"] {
+                s.extend([Move(Aim::Mark(chart), 0.2), Wait(0.12)]);
+                s.extend(click());
+                s.push(Wait(1.55));
+            }
+            s.push(Wait(3.0));
+        }
         // 1180 × 760. Pointer and keyboard inputs exercise the native memory UI.
         #[cfg(windows)]
         "memory" => {

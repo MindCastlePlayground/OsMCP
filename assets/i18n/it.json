@@ -154,6 +154,8 @@
   "Chart style": "Stile del grafico",
   "Rings (sunburst) or nested boxes (treemap)": "Anelli (sunburst) o riquadri annidati (treemap)",
   "Sunburst": "Sunburst",
+  "Pie chart": "Torta",
+  "Doughnut": "Anello",
   "Treemap": "Treemap",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… tramite rclone.",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "SquirrelDisk raggiunge oltre 70 servizi di archiviazione tramite rclone, uno strumento gratuito e open source. Installalo con un clic: va nella cartella di SquirrelDisk e non richiede permessi di amministratore.",

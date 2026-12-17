@@ -41,6 +41,7 @@ jobs:
           }
           "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           "VERSION=$($tag.Substring(6))" >> $env:GITHUB_ENV
+          "OSMCP_VERSION=$($tag.Substring(6))" >> $env:GITHUB_ENV
 
       - name: Test and build Windows x64
         run: |

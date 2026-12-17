@@ -142,7 +142,7 @@ impl App {
         y += 76.0;
 
         let p = ui.painter();
-        let foot = format!("Local v{} · {}", env!("CARGO_PKG_VERSION"), tr("drop a folder anywhere to scan it · Esc goes back"));
+        let foot = format!("OsMCP {} · {}", super::DESKTOP_VERSION, tr("drop a folder anywhere to scan it · Esc goes back"));
         let foot_y = (y + 20.0).max(screen.bottom() - 26.0 - self.home_scroll);
         p.text(Pos2::new(screen.center().x, foot_y), Align2::CENTER_CENTER, foot, font(11.5), theme.text_faint);
         self.home_content_h = y + 44.0 - page_top;

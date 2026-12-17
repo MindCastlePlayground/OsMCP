@@ -8,7 +8,8 @@
 
 use super::theme::{lerp_color, Theme};
 use crate::tree::{Kind, Tree, NONE};
-use eframe::egui::{Color32, Pos2, Vec2};
+use eframe::egui::{Color32, Mesh, Pos2, Vec2};
+use std::ops::Range;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
@@ -74,8 +75,8 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    pub fn new(center: Pos2, radius: f32, rings: usize) -> Self {
-        let r0 = radius * 0.2;
+    pub fn new(center: Pos2, radius: f32, rings: usize, hole: f32) -> Self {
+        let r0 = radius * hole;
         let ring = (radius - r0) / rings as f32;
         Geometry { center, r0, ring }
     }
@@ -128,16 +129,19 @@ pub fn layout(tree: &Tree, view: View, geo: &Geometry, rings: usize, theme: &The
         SegKind::Node(tree.get(view.node).kind)
     };
     out.push(Seg { key: view.key(), node: view.node, kind: center_kind, a0: 0.0, a1: TAU, depth: 0, color: theme.surface, size: total });
-    if total == 0 {
+    if total == 0 && free == 0 {
         return out;
     }
-    let whole = total + free;
+    let whole = total.saturating_add(free);
     if free > 0 {
         let a0 = TAU * (total as f64 / whole as f64) as f32;
         let color = lerp_color(theme.bg_top, theme.text_faint, 0.32);
         out.push(Seg { key: FREE_KEY, node: view.node, kind: SegKind::Free, a0, a1: TAU, depth: 1, color, size: free });
     }
-    let mut stack: Vec<(Vec<u32>, usize, u64, f32, f32, u8)> = vec![(kids, 0, whole, 0.0, TAU, 1)];
+    if total == 0 {
+        return out;
+    }
+    let mut stack: Vec<(Vec<u32>, usize, u64, f32, f32, u8)> = vec![(kids, view.skip, whole, 0.0, TAU, 1)];
     // Iterative DFS: (children, skip offset, parent size, a0, span, depth)
     while let Some((items, base_skip, parent_size, a0, span, depth)) = stack.pop() {
         if out.len() > MAX_SEGMENTS {
@@ -150,14 +154,12 @@ pub fn layout(tree: &Tree, view: View, geo: &Geometry, rings: usize, theme: &The
         for (i, &c) in items.iter().enumerate() {
             let n = tree.get(c);
             let ang = span * (n.size as f64 / parent_size as f64) as f32;
-            if ang < min_angle && i + 1 < items.len() {
+            if ang < min_angle && i + 1 < items.len() && (depth > 1 || i > 0) {
                 // group the tail
                 let rest: u64 = items[i..].iter().map(|k| tree.get(*k).size).sum();
                 let ang_rest = span * (rest as f64 / parent_size as f64) as f32;
                 if ang_rest >= min_angle * 0.6 {
                     let skip = base_skip + i;
-                    let mid = (a + ang_rest * 0.5) / TAU;
-                    let _ = mid;
                     out.push(Seg {
                         key: group_key(parent_node, skip),
                         node: parent_node,
@@ -171,7 +173,7 @@ pub fn layout(tree: &Tree, view: View, geo: &Geometry, rings: usize, theme: &The
                 }
                 break;
             }
-            if ang < min_angle * 0.25 {
+            if ang < min_angle * 0.25 && (depth > 1 || i > 0) {
                 break;
             }
             let mid = (a + ang * 0.5) / TAU;
@@ -338,7 +340,13 @@ pub fn ease(t: f32) -> f32 {
 // ---------------------------------------------------------------------------
 // Geometry generation shared by the GL and CPU paths.
 
-/// One vertex: pos(2) color(4) polar(4: da0, da1, dr0, dr1) params(4: hover, flags, radius, seed)
+/// Keep the chord error below 0.12 physical pixels at any UI scale.
+pub fn arc_steps(radius: f32, span: f32, ppp: f32) -> usize {
+    let max_angle = 2.0 * (1.0 - 0.12 / (radius * ppp).max(1.0)).acos();
+    ((span / max_angle).ceil() as usize).clamp(1, 1024)
+}
+
+/// Position, color, two edge normals, hover, flags and the true radii.
 pub const VERT_FLOATS: usize = 14;
 
 pub const FLAG_COLLECTED: f32 = 1.0;
@@ -346,6 +354,7 @@ pub const FLAG_DRAGGED: f32 = 2.0;
 pub const FLAG_CENTER: f32 = 4.0;
 pub const FLAG_AGGREGATE: f32 = 8.0;
 pub const FLAG_SCANNING: f32 = 16.0;
+const FLAG_FULL: f32 = 32.0;
 
 pub struct SegStyle {
     pub flags: f32,
@@ -356,6 +365,8 @@ pub struct SegStyle {
 pub fn build_vertices(
     anims: &[&Anim],
     geo: &Geometry,
+    ppp: f32,
+    mut cpu: Option<&mut Mesh>,
     mut style: impl FnMut(&Anim) -> SegStyle,
     out: &mut Vec<f32>,
     indices: &mut Vec<u32>,
@@ -380,42 +391,118 @@ pub fn build_vertices(
         if span <= 0.0 || r1 <= r0 {
             continue;
         }
-        let steps = ((span * r1 / 4.0).ceil() as usize).clamp(1, 256);
+        if let Some(mesh) = cpu.as_deref_mut() {
+            let color = lerp_color(a.color, Color32::WHITE, 0.22 * a.hover).gamma_multiply(a.alpha);
+            mesh_sector(mesh, geo.center, r0..r1, a0..a1, color, ppp);
+            continue;
+        }
+        let px = 1.0 / ppp;
+        let full = span >= TAU - 0.00001;
+        let mut flags = st.flags;
+        if a.d < 0.5 { flags += FLAG_CENTER; }
+        if full { flags += FLAG_FULL; }
+        let (s0, c0) = a0.sin_cos();
+        let (s1, c1) = a1.sin_cos();
         let c = a.color;
-        let alpha = a.alpha;
-        let col = [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, alpha];
-        let seed = ((a.key.wrapping_mul(2654435761)) % 1000) as f32 / 1000.0;
-        let base = (out.len() / VERT_FLOATS) as u32;
-        let center = a.d < 0.5;
-        let flags = st.flags + if center { FLAG_CENTER } else { 0.0 };
+        let rgb = [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0];
+        // Allow the edge coverage ramp to extend past the ideal circle.
+        let steps = arc_steps(r1 + px, span, ppp);
         for i in 0..=steps {
-            let t = i as f32 / steps as f32;
-            let ang = a0 + span * t;
-            let (s, co) = ang.sin_cos();
-            for (r, dr0, dr1) in [(r0, 0.0, r1 - r0), (r1, r1 - r0, 0.0)] {
-                let (da0, da1) = if center { (1e3, 1e3) } else { (ang - a0, a1 - ang) };
-                let (dr0, dr1) = if center { (r1 * 2.0, r1 - r) } else { (dr0, dr1) };
+            let angle = a0 + span * (i as f32 / steps as f32);
+            let (sin, cos) = angle.sin_cos();
+            let v = (out.len() / VERT_FLOATS) as u32;
+            for r in [(r0 - px).max(0.0), r1 + px] {
                 out.extend_from_slice(&[
-                    geo.center.x + s * r,
-                    geo.center.y - co * r,
-                    col[0],
-                    col[1],
-                    col[2],
-                    col[3],
-                    da0,
-                    da1,
-                    dr0,
-                    dr1,
-                    a.hover,
-                    flags,
-                    r,
-                    seed,
+                    geo.center.x + sin * r, geo.center.y - cos * r,
+                    rgb[0], rgb[1], rgb[2], a.alpha,
+                    c0, s0, -c1, -s1, a.hover, flags, r0, r1,
                 ]);
             }
             if i > 0 {
-                let v = base + (i as u32) * 2;
                 indices.extend_from_slice(&[v - 2, v - 1, v, v - 1, v + 1, v]);
             }
+        }
+    }
+}
+
+/// The software renderer, memory cards and theme previews share one triangle
+/// strip per sector. Feather only its perimeter, never the internal triangles.
+pub fn mesh_sector(mesh: &mut Mesh, center: Pos2, radii: Range<f32>, angles: Range<f32>, color: Color32, ppp: f32) {
+    let (inner, outer) = (radii.start, radii.end);
+    let span = angles.end - angles.start;
+    if span <= 0.0 || outer <= inner {
+        return;
+    }
+    let px = 1.0 / ppp;
+    let edge = px.min((outer - inner) * 0.5);
+    let sides = span < TAU - 0.00001;
+    let inset = if sides { (2.0 * px / (inner + outer)).min(span * 0.5) } else { 0.0 };
+    let steps = arc_steps(outer, span, ppp);
+    let last = steps + if sides { 2 } else { 0 };
+    let clear = Color32::TRANSPARENT;
+    for i in 0..=last {
+        let (angle, fill) = if sides && i == 0 {
+            (angles.start, clear)
+        } else if sides && i == last {
+            (angles.end, clear)
+        } else {
+            let t = (i - usize::from(sides)) as f32 / steps as f32;
+            (angles.start + inset + (span - 2.0 * inset) * t, color)
+        };
+        let dir = Vec2::new(angle.sin(), -angle.cos());
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(center + dir * inner, if inner == 0.0 { fill } else { clear });
+        mesh.colored_vertex(center + dir * (inner + edge), fill);
+        mesh.colored_vertex(center + dir * (outer - edge), fill);
+        mesh.colored_vertex(center + dir * outer, clear);
+        if i > 0 {
+            for v in base..base + 3 {
+                mesh.indices.extend_from_slice(&[v - 4, v - 3, v, v - 3, v + 1, v]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::Source;
+
+    #[test]
+    fn one_level_charts_share_the_volume_denominator_and_hit_targets() {
+        let mut tree = Tree::new("/", "test", Source::Demo);
+        let dir = tree.add_child_sized(0, "large", Kind::Dir, 0, 0);
+        tree.add_child_sized(dir, "child", Kind::File, 75, 1);
+        let theme = super::super::theme::by_name("Hazelnut");
+        for hole in [0.0, 0.55] {
+            let geo = Geometry::new(Pos2::ZERO, 200.0, 1, hole);
+            let segs = layout(&tree, View::node(0), &geo, 1, &theme, 25);
+            assert_eq!(segs.len(), 3);
+            let large = segs.iter().find(|s| s.node == dir).unwrap();
+            assert!((large.a1 - 0.75 * TAU).abs() < 1e-5);
+            let mut anim = Animator::default();
+            anim.set_target(&segs, false);
+            anim.step(1.0, None);
+            let key_at = |r, a| anim.hit(&geo, geo.point(r, a)).unwrap().key;
+            assert_eq!(key_at(175.0, TAU * 0.88), FREE_KEY);
+            assert_eq!(key_at(175.0, TAU * 0.25), dir as u64);
+            assert_eq!(key_at(10.0, TAU * 0.25), if hole == 0.0 { dir as u64 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn arcs_scale_with_dpi_and_the_cpu_mesh_closes_cleanly() {
+        for scale in [1.0, 1.25, 2.0, 3.0] {
+            let steps = arc_steps(900.0, TAU, scale);
+            let error = 900.0 * scale * (1.0 - (TAU * 0.5 / steps as f32).cos());
+            assert!(error < 0.121);
+            let mut mesh = Mesh::default();
+            for end in [0.0, 0.001, TAU * 0.9, TAU] {
+                mesh_sector(&mut mesh, Pos2::ZERO, 0.0..56.0, 0.0..end, Color32::WHITE, scale);
+            }
+            assert!(mesh.is_valid());
+            assert!(mesh.vertices.iter().all(|v| v.pos.is_finite()));
+            assert!(mesh.vertices.iter().any(|v| v.color == Color32::TRANSPARENT));
         }
     }
 }

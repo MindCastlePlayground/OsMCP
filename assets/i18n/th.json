@@ -154,6 +154,8 @@
   "Chart style": "รูปแบบแผนภูมิ",
   "Rings (sunburst) or nested boxes (treemap)": "วงแหวน (ซันเบิร์สต์) หรือกล่องซ้อนกัน (ทรีแมป)",
   "Sunburst": "ซันเบิร์สต์",
+  "Pie chart": "แผนภูมิวงกลม",
+  "Doughnut": "แผนภูมิโดนัท",
   "Treemap": "ทรีแมป",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… ผ่าน rclone",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "SquirrelDisk เชื่อมต่อกับผู้ให้บริการพื้นที่เก็บข้อมูลกว่า 70 รายผ่าน rclone ซึ่งเป็นเครื่องมือโอเพนซอร์สฟรี ติดตั้งได้ในคลิกเดียว: จะอยู่ในโฟลเดอร์ของ SquirrelDisk เองและไม่ต้องใช้สิทธิ์ผู้ดูแลระบบ",

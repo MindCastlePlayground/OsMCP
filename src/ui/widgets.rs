@@ -243,10 +243,71 @@ pub fn progress_bar(painter: &Painter, rect: Rect, frac: Option<f32>, theme: &Th
     }
 }
 
+pub type ChartChoice = (&'static str, &'static str, Icon);
+
+pub fn disk_charts() -> [ChartChoice; 4] {
+    use crate::i18n::tr;
+    [
+        ("sunburst", tr("Sunburst"), Icon::Sunburst),
+        ("pie", tr("Pie chart"), Icon::Pie),
+        ("donut", tr("Doughnut"), Icon::Donut),
+        ("treemap", tr("Treemap"), Icon::Treemap),
+    ]
+}
+
+/// Right-aligned segmented control. Keep all choices accessible even when the
+/// path, translated labels or other controls leave little room for text.
+pub fn chart_picker(
+    ui: &mut Ui, id: Id, area: Rect, choices: &[ChartChoice], current: &mut String, theme: &Theme,
+) -> (Rect, bool) {
+    let f = bold(12.5);
+    let n = choices.len() as f32;
+    let wanted = choices.iter().map(|(_, name, _)| {
+        ui.painter().layout_no_wrap((*name).into(), f.clone(), theme.text).size().x + 42.0
+    }).fold(78.0, f32::max);
+    let compact = wanted * n + 4.0 > area.width();
+    let w = if compact { 38.0 } else { wanted };
+    let track = Rect::from_min_max(Pos2::new(area.right() - w * n - 4.0, area.top()), area.max);
+    let cy = track.center().y;
+    ui.painter().rect_filled(track, cr(9.0), theme.surface);
+    let selected = choices.iter().position(|choice| choice.0 == current).unwrap_or(0);
+    let mut changed = false;
+    for (i, &(key, name, icon)) in choices.iter().enumerate() {
+        let r = Rect::from_min_size(track.min + Vec2::new(2.0 + w * i as f32, 2.0), Vec2::new(w, track.height() - 4.0));
+        let resp = ui.interact(r, id.with(key), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let active = i == selected;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, active, name));
+        let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.1);
+        let p = ui.painter();
+        let color = if active { theme.text } else { lerp_color(theme.text_dim, theme.text, hover) };
+        let fill = if active { lerp_color(theme.surface_hi, theme.accent, 0.28) } else { lerp_color(theme.surface, theme.surface_hi, hover * 0.55) };
+        p.rect_filled(r, cr(7.0), fill);
+        if resp.has_focus() {
+            p.rect_stroke(r, cr(7.0), Stroke::new(1.5, theme.accent), StrokeKind::Inside);
+        }
+        let mut icon_pos = r.center();
+        if !compact {
+            let galley = p.layout_no_wrap(name.into(), f.clone(), color);
+            icon_pos.x -= (galley.size().x + 6.0) / 2.0;
+            p.galley(Pos2::new(icon_pos.x + 14.0, cy - galley.size().y / 2.0), galley, color);
+        }
+        draw_icon(p, icon, Rect::from_center_size(icon_pos, Vec2::splat(16.0)), color);
+        if resp.clicked() && !active {
+            *current = key.into();
+            changed = true;
+            ui.ctx().request_repaint();
+        }
+        if compact {
+            resp.on_hover_text(name);
+        }
+    }
+    (track, changed)
+}
+
 /// Circular progress ring.
 pub fn ring(painter: &Painter, center: Pos2, radius: f32, width: f32, frac: f32, color: Color32, track: Color32) {
     painter.circle_stroke(center, radius, Stroke::new(width, track));
-    let n = ((frac * 96.0).ceil() as usize).max(2);
+    let n = super::sunburst::arc_steps(radius, TAU * frac, painter.pixels_per_point()).max(2);
     if frac > 0.0 {
         let pts: Vec<Pos2> =
             (0..=n).map(|i| center + Vec2::angled(-PI / 2.0 + TAU * frac * i as f32 / n as f32) * radius).collect();
@@ -380,6 +441,10 @@ pub enum Icon {
     Back,
     Forward,
     Sunburst,
+    Pie,
+    Donut,
+    #[cfg(windows)]
+    Trend,
     Treemap,
     Gear,
     Folder,
@@ -430,6 +495,33 @@ pub fn draw_icon(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                 let (y, x) = angle.sin_cos();
                 p.line_segment([at(x * 0.38, y * 0.38), at(x * 0.86, y * 0.86)], st);
             }
+        }
+        Icon::Pie => {
+            let mut sector = vec![at(-0.10, 0.10)];
+            sector.extend((0..=24).map(|i| {
+                let a = i as f32 * PI / 16.0;
+                at(-0.10 + 0.78 * a.cos(), 0.10 + 0.78 * a.sin())
+            }));
+            p.add(Shape::closed_line(sector, st));
+            let mut slice = vec![at(0.13, -0.13)];
+            slice.extend((0..=8).map(|i| {
+                let a = i as f32 * PI / 16.0;
+                at(0.13 + 0.78 * a.sin(), -0.13 - 0.78 * a.cos())
+            }));
+            p.add(Shape::convex_polygon(slice, c, Stroke::NONE));
+        }
+        Icon::Donut => {
+            for (start, end) in [(0.12, 2.0), (2.32, TAU - 0.12)] {
+                let pts = (0..=24).map(|i| {
+                    let a = start + (end - start) * i as f32 / 24.0;
+                    at(0.69 * a.sin(), -0.69 * a.cos())
+                }).collect();
+                p.add(Shape::line(pts, Stroke::new(s * 0.21, c)));
+            }
+        }
+        #[cfg(windows)]
+        Icon::Trend => {
+            p.line(vec![at(-0.86, 0.55), at(-0.26, -0.25), at(0.18, 0.16), at(0.85, -0.67)], st);
         }
         Icon::Treemap => {
             p.rect_stroke(r.shrink(0.8), cr(2.0), st, StrokeKind::Inside);

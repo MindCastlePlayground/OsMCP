@@ -154,6 +154,8 @@
   "Chart style": "سبک نمودار",
   "Rings (sunburst) or nested boxes (treemap)": "حلقه‌ها (سان‌برست) یا جعبه‌های تودرتو (نقشه درختی)",
   "Sunburst": "سان‌برست",
+  "Pie chart": "نمودار دایره‌ای",
+  "Doughnut": "نمودار حلقه‌ای",
   "Treemap": "نقشه درختی",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "Google Drive، Dropbox، OneDrive، S3، SFTP، WebDAV… از طریق rclone.",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "SquirrelDisk از طریق rclone، یک ابزار رایگان و متن‌باز، به بیش از ۷۰ ارائه‌دهندهٔ فضای ذخیره‌سازی دسترسی دارد. با یک کلیک نصبش کنید: در پوشهٔ خود SquirrelDisk قرار می‌گیرد و به دسترسی مدیر نیاز ندارد.",

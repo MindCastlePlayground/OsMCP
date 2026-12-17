@@ -154,6 +154,8 @@
   "Chart style": "చార్ట్ శైలి",
   "Rings (sunburst) or nested boxes (treemap)": "వలయాలు (సన్‌బర్స్ట్) లేదా అంతర్గత పెట్టెలు (ట్రీమ్యాప్)",
   "Sunburst": "సన్‌బర్స్ట్",
+  "Pie chart": "పై చార్ట్",
+  "Doughnut": "డోనట్ చార్ట్",
   "Treemap": "ట్రీమ్యాప్",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… rclone ద్వారా.",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "SquirrelDisk ఉచిత ఓపెన్-సోర్స్ టూల్ అయిన rclone ద్వారా 70+ స్టోరేజ్ ప్రొవైడర్లను చేరుకుంటుంది. ఒక్క క్లిక్‌తో ఇన్‌స్టాల్ చేయండి: ఇది SquirrelDisk సొంత ఫోల్డర్‌లోకి వెళ్తుంది, అడ్మిన్ హక్కులు అవసరం లేదు.",

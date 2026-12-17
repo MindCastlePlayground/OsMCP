@@ -154,6 +154,8 @@
   "Chart style": "Kiểu biểu đồ",
   "Rings (sunburst) or nested boxes (treemap)": "Vòng tròn (sunburst) hoặc ô lồng nhau (treemap)",
   "Sunburst": "Sunburst",
+  "Pie chart": "Hình tròn",
+  "Doughnut": "Vành khuyên",
   "Treemap": "Treemap",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… qua rclone.",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "SquirrelDisk kết nối với hơn 70 nhà cung cấp lưu trữ qua rclone, một công cụ mã nguồn mở miễn phí. Cài đặt chỉ với một cú nhấp: rclone nằm trong thư mục riêng của SquirrelDisk và không cần quyền quản trị.",

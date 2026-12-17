@@ -154,6 +154,8 @@
   "Chart style": "نمط المخطط",
   "Rings (sunburst) or nested boxes (treemap)": "حلقات (مخطط شمسي) أو مربعات متداخلة (خريطة شجرية)",
   "Sunburst": "مخطط شمسي",
+  "Pie chart": "مخطط دائري",
+  "Doughnut": "مخطط حلقي",
   "Treemap": "خريطة شجرية",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "Google Drive وDropbox وOneDrive وS3 وSFTP وWebDAV… عبر rclone.",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "يصل SquirrelDisk إلى أكثر من 70 مزوّد تخزين عبر rclone، وهي أداة مجانية مفتوحة المصدر. ثبّتها بنقرة واحدة: توضع في مجلد SquirrelDisk الخاص ولا تحتاج إلى صلاحيات المسؤول.",

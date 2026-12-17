@@ -154,6 +154,8 @@
   "Chart style": "차트 스타일",
   "Rings (sunburst) or nested boxes (treemap)": "링(선버스트) 또는 중첩 상자(트리맵)",
   "Sunburst": "선버스트",
+  "Pie chart": "원형 차트",
+  "Doughnut": "도넛 차트",
   "Treemap": "트리맵",
   "Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV… through rclone.": "rclone을 통해 Google Drive, Dropbox, OneDrive, S3, SFTP, WebDAV…",
   "SquirrelDisk reaches 70+ storage providers through rclone, a free open-source tool. Install it with one click: it goes into SquirrelDisk's own folder and needs no admin rights.": "SquirrelDisk는 무료 오픈 소스 도구인 rclone을 통해 70개 이상의 저장소 서비스에 연결됩니다. 클릭 한 번으로 설치하세요. SquirrelDisk 전용 폴더에 설치되며 관리자 권한이 필요 없습니다.",

@@ -205,7 +205,7 @@ impl App {
                 for (k, t) in themes.iter().enumerate() {
                     let r = Rect::from_min_size(Pos2::new(x0 + (k % cols) as f32 * (tw + gap), y + (k / cols) as f32 * (th + gap)), Vec2::new(tw, th));
                     mark(format!("theme:{}", t.name), r);
-                    if theme_swatch(ui, r, t, t.name == theme.name, self.time).clicked() {
+                    if theme_swatch(ui, r, t, t.name == theme.name, &s.chart_style, self.time).clicked() {
                         new_theme = Some(t.name.to_string());
                     }
                 }
@@ -230,19 +230,9 @@ impl App {
                 }
                 y += 50.0;
 
-                // chart style: sunburst or treemap
-                {
-                    let p = ui.painter();
-                    p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Chart style"), bold(13.5), theme.text);
-                    p.text(Pos2::new(x0, y + 30.0), Align2::LEFT_CENTER, tr("Rings (sunburst) or nested boxes (treemap)"), font(11.5), theme.text_dim);
-                }
-                for (k, (value, label)) in [("sunburst", tr("Sunburst")), ("treemap", tr("Treemap"))].into_iter().enumerate() {
-                    let r = Rect::from_min_size(Pos2::new(x0 + w - 220.0 + k as f32 * 112.0, y + 6.0), Vec2::new(108.0, 32.0));
-                    let style = if s.chart_style == value { BtnStyle::Primary } else { BtnStyle::Subtle };
-                    if widgets::button(ui, r, Id::new(("chart-style", k)), label, None, style, &theme).clicked() {
-                        s.chart_style = value.to_string();
-                    }
-                }
+                ui.painter().text(Pos2::new(x0, y + 22.0), Align2::LEFT_CENTER, tr("Chart style"), bold(13.5), theme.text);
+                let area = Rect::from_min_max(Pos2::new(x0 + 160.0, y + 6.0), Pos2::new(x0 + w, y + 38.0));
+                widgets::chart_picker(ui, Id::new("chart-style"), area, &widgets::disk_charts(), &mut s.chart_style, &theme);
                 y += 50.0;
 
                 let rows: [(&str, &str, u8); 3] = [
@@ -264,12 +254,14 @@ impl App {
                     widgets::toggle(ui, tgl, Id::new(("set-toggle", k)), v, &theme);
                     y += 46.0;
                 }
-                let p = ui.painter();
-                p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Chart depth"), bold(13.5), theme.text);
-                p.text(Pos2::new(x0, y + 30.0), Align2::LEFT_CENTER, trf("{rings} rings — fewer is faster on old machines", &[("rings", &s.rings)]), font(11.5), theme.text_dim);
-                let sr = Rect::from_min_size(Pos2::new(x0 + w - 200.0, y + 8.0), Vec2::new(200.0, 28.0));
-                widgets::stepper(ui, sr, Id::new("rings"), &mut s.rings, 3, 9, &theme);
-                y += 50.0;
+                if !matches!(s.chart_style.as_str(), "pie" | "donut") {
+                    let p = ui.painter();
+                    p.text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("Chart depth"), bold(13.5), theme.text);
+                    p.text(Pos2::new(x0, y + 30.0), Align2::LEFT_CENTER, trf("{rings} rings — fewer is faster on old machines", &[("rings", &s.rings)]), font(11.5), theme.text_dim);
+                    let sr = Rect::from_min_size(Pos2::new(x0 + w - 200.0, y + 8.0), Vec2::new(200.0, 28.0));
+                    widgets::stepper(ui, sr, Id::new("rings"), &mut s.rings, 3, 9, &theme);
+                    y += 50.0;
+                }
 
                 // system integration: the folder menu and the terminal command
                 let folder_menu = if cfg!(target_os = "macos") {
@@ -351,7 +343,7 @@ impl App {
             let y = card.bottom() - 62.0;
             let p = ui.painter();
             p.line_segment([Pos2::new(x0, y), Pos2::new(x0 + w, y)], Stroke::new(1.0, with_alpha(theme.stroke, 0.7)));
-            let mut line = format!("SquirrelDisk Local {}", env!("CARGO_PKG_VERSION"));
+            let mut line = format!("SquirrelDisk Local  ·  OsMCP {}", super::DESKTOP_VERSION);
             if let Some(e) = &gl_error {
                 line = format!("{line}  ·  {}", trf("CPU renderer ({reason})", &[("reason", e)]));
             }
@@ -777,8 +769,8 @@ impl App {
     }
 }
 
-/// Mini preview of a theme: its background with a tiny sunburst.
-fn theme_swatch(ui: &mut Ui, r: Rect, t: &Theme, selected: bool, time: f64) -> egui::Response {
+/// Preview the selected chart in each palette.
+fn theme_swatch(ui: &mut Ui, r: Rect, t: &Theme, selected: bool, chart: &str, time: f64) -> egui::Response {
     let id = Id::new(("swatch", t.name));
     let resp = ui.interact(r, id, Sense::click());
     let h = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), 0.12);
@@ -790,31 +782,33 @@ fn theme_swatch(ui: &mut Ui, r: Rect, t: &Theme, selected: bool, time: f64) -> e
     let rr = r.translate(Vec2::new(0.0, -2.0 * h));
     p.rect_filled(rr, cr(12.0), lerp_color(t.bg_top, t.bg_bottom, 0.5));
     let c = Pos2::new(rr.left() + 32.0, rr.top() + 30.0);
-    let spin = if h > 0.0 { (time as f32 * 0.8) * h } else { 0.0 };
-    let n = 10;
-    for ring in 0..2 {
-        let (r0, r1) = (7.0 + ring as f32 * 7.0, 13.0 + ring as f32 * 7.0);
-        for i in 0..n {
-            let a0 = spin + TAU * i as f32 / n as f32 + 0.03;
-            let a1 = spin + TAU * (i + 1) as f32 / n as f32 - 0.03;
-            let col = t.segment_color(i as f32 / n as f32, ring + 1, false);
-            let mut pts = Vec::new();
-            for k in 0..=6 {
-                let a = a0 + (a1 - a0) * k as f32 / 6.0;
-                pts.push(c + Vec2::angled(a) * r1);
+    if chart == "treemap" {
+        let origin = c - Vec2::splat(19.0);
+        for (i, (x, y, w, height)) in [(0., 0., 21., 38.), (22., 0., 16., 17.), (22., 18., 16., 11.), (22., 30., 16., 8.)].into_iter().enumerate() {
+            let tile = Rect::from_min_size(origin + Vec2::new(x, y), Vec2::new(w, height));
+            p.rect_filled(tile, cr(2.0), t.segment_color(0.25 * i as f32, 1, false));
+        }
+    } else {
+        let spin = (time as f32 * 0.8).sin() * h;
+        let mut mesh = egui::Mesh::default();
+        let mut band = |radii: std::ops::Range<f32>, depth: usize, cuts: &[f32]| {
+            for edge in cuts.windows(2) {
+                let col = t.segment_color((edge[0] + edge[1]) * 0.5, depth, false);
+                let arc = (spin + TAU * edge[0])..(spin + TAU * edge[1]);
+                super::sunburst::mesh_sector(&mut mesh, c, radii.clone(), arc, col, p.pixels_per_point());
             }
-            for k in (0..=6).rev() {
-                let a = a0 + (a1 - a0) * k as f32 / 6.0;
-                pts.push(c + Vec2::angled(a) * r0);
-            }
-            // non-convex: draw as two triangles fan per step
-            for k in 0..6 {
-                let q = vec![pts[k], pts[k + 1], pts[13 - k - 1], pts[13 - k]];
-                p.add(Shape::convex_polygon(q, col, Stroke::NONE));
+        };
+        let primary = [0.0, 0.39, 0.66, 0.86, 1.0];
+        match chart {
+            "pie" => band(0.0..20.0, 1, &primary),
+            "donut" => band(11.0..20.0, 1, &primary),
+            _ => {
+                band(5.5..12.0, 1, &primary);
+                band(12.0..20.0, 2, &[0.0, 0.13, 0.29, 0.39, 0.54, 0.66, 0.76, 0.86, 0.94, 1.0]);
             }
         }
+        p.add(Shape::mesh(mesh));
     }
-    p.circle_filled(c, 6.5, t.surface);
     // fake UI lines
     for k in 0..3 {
         let y = rr.top() + 18.0 + k as f32 * 10.0;
