@@ -28,7 +28,15 @@ jobs:
       - run: rustup default stable
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev strace
-      - run: cargo test --locked --release
+      - run: cargo test --locked --release --workspace
+      - if: runner.os == 'Windows'
+        name: Read one anonymous memory snapshot
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p memory-mcp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sample = & target\release\memory-mcp.exe --once --redact | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $sample.process_count -lt 1) { throw "No processes sampled" }
       - run: cargo build --locked --release --no-default-features
       - if: runner.os == 'Linux'
         name: Check local scan network calls

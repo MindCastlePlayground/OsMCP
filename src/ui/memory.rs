@@ -1,0 +1,1057 @@
+//! On-demand, read-only memory view. Sampling never blocks an egui frame.
+use super::{
+    app::{App, Screen},
+    theme::{with_alpha, Theme},
+    widgets::{self, bold, cr, font, BtnStyle},
+};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, Sense, Stroke, Ui};
+use osmcp_memory::{deep, Delta, Identity, Metric, Process, Snapshot, System};
+use std::{
+    cmp::Reverse,
+    collections::VecDeque,
+    sync::{
+        mpsc::{self, Receiver, TryRecvError},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+pub fn local(zh: &'static str, en: &'static str) -> &'static str {
+    if crate::i18n::current() == "zh" {
+        zh
+    } else {
+        en
+    }
+}
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+fn size(n: u64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.2} GiB", n as f64 / 1073741824.)
+    } else if n >= 1 << 20 {
+        format!("{:.1} MiB", n as f64 / 1048576.)
+    } else if n >= 1024 {
+        format!("{:.0} KiB", n as f64 / 1024.)
+    } else {
+        format!("{n} B")
+    }
+}
+fn signed(n: i64) -> String {
+    format!(
+        "{}{}",
+        if n > 0 {
+            "+"
+        } else if n < 0 {
+            "−"
+        } else {
+            ""
+        },
+        size(n.unsigned_abs())
+    )
+}
+fn label(ui: &Ui, x: f32, y: f32, s: impl AsRef<str>, sz: f32, c: Color32) {
+    ui.painter()
+        .text(pos2(x, y), Align2::LEFT_CENTER, s.as_ref(), font(sz), c);
+}
+fn value(ui: &Ui, x: f32, y: f32, s: impl AsRef<str>, sz: f32, c: Color32) {
+    ui.painter()
+        .text(pos2(x, y), Align2::RIGHT_CENTER, s.as_ref(), bold(sz), c);
+}
+fn title(ui: &Ui, x: f32, y: f32, s: impl AsRef<str>, sz: f32, c: Color32) {
+    ui.painter()
+        .text(pos2(x, y), Align2::LEFT_CENTER, s.as_ref(), bold(sz), c);
+}
+fn line(ui: &Ui, x: f32, x1: f32, y: f32, c: Color32) {
+    ui.painter()
+        .line_segment([pos2(x, y), pos2(x1, y)], Stroke::new(1., c));
+}
+fn accent(t: &Theme) -> Color32 {
+    if t.dark {
+        Color32::from_rgb(93, 222, 199)
+    } else {
+        Color32::from_rgb(0, 128, 117)
+    }
+}
+fn violet(t: &Theme) -> Color32 {
+    if t.dark {
+        super::theme::lighten(t.accent, 0.16)
+    } else {
+        t.accent
+    }
+}
+fn button(ui: &mut Ui, r: Rect, id: &str, text: &str, on: bool, t: &Theme) -> bool {
+    widgets::button(
+        ui,
+        r,
+        Id::new(id),
+        text,
+        None,
+        if on {
+            BtnStyle::Primary
+        } else {
+            BtnStyle::Subtle
+        },
+        t,
+    )
+    .clicked()
+}
+type Check = Result<(deep::Verified, deep::Inspection), String>;
+type Pending<T> = Option<Receiver<Result<T, String>>>;
+fn background<T: Send + 'static>(
+    ui: &Ui,
+    job: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Pending<T> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let ctx = ui.ctx().clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(job());
+        ctx.request_repaint();
+    });
+    Some(rx)
+}
+fn poll<T>(job: &mut Pending<T>) -> Option<Result<T, String>> {
+    let result = match job.as_ref()?.try_recv() {
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => Err("Worker stopped".into()),
+        Ok(result) => result,
+    };
+    *job = None;
+    Some(result)
+}
+
+#[derive(Default)]
+pub struct MemoryView {
+    current: Option<Arc<Snapshot>>,
+    baseline: Option<Arc<Snapshot>>,
+    pending: Pending<Snapshot>,
+    error: Option<String>,
+    next: Option<Instant>,
+    paused: bool,
+    series: VecDeque<(Instant, System)>,
+    filter: String,
+    order: Metric,
+    indices: Vec<usize>,
+    selected: Option<Identity>,
+    growth: bool,
+    inspection: Pending<(deep::Verified, deep::Inspection)>,
+    checked: Option<Identity>,
+    details: Option<Check>,
+}
+impl App {
+    pub fn memory_ui(&mut self, ui: &mut Ui, screen: Rect) {
+        self.window_drag_area(ui, rect(screen.left(), screen.top(), screen.width(), 60.));
+        let view = self.memory.get_or_insert_with(Default::default);
+        if view.show(ui, screen, &self.theme, self.modal.is_none()) {
+            self.screen = Screen::Home;
+        }
+    }
+}
+impl MemoryView {
+    fn step(&mut self, ui: &Ui) {
+        if let Some(r) = poll(&mut self.inspection) {
+            self.details = Some(r)
+        }
+        if let Some(result) = poll(&mut self.pending) {
+            match result {
+                Ok(s) if !self.paused || self.current.is_none() => {
+                    self.error = None;
+                    self.series.push_back((s.at, s.info.system));
+                    while self.series.len() > 600 {
+                        self.series.pop_front();
+                    }
+                    self.current = Some(Arc::new(s));
+                    self.sort();
+                }
+                Ok(_) => {}
+                Err(e) => self.error = Some(e),
+            }
+        }
+        if self.paused || ui.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            return;
+        }
+        let now = Instant::now();
+        if self.pending.is_none() && self.next.is_none_or(|n| now >= n) {
+            let hide = std::env::args().any(|s| s == "--redact");
+            self.pending = background(ui, move || Snapshot::capture(hide));
+            self.next = Some(now + Duration::from_secs(1));
+        }
+        ui.ctx().request_repaint_after(
+            self.next
+                .unwrap_or(now)
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(100)),
+        );
+    }
+    fn sort(&mut self) {
+        let Some(s) = &self.current else { return };
+        let f = self.filter.trim().to_lowercase();
+        self.indices.clear();
+        self.indices.extend(
+            s.rows
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    f.is_empty()
+                        || p.name.to_lowercase().contains(&f)
+                        || p.pid.to_string().contains(&f)
+                })
+                .map(|(i, _)| i),
+        );
+        if self.order != Metric::PrivateWs || self.growth {
+            self.indices.sort_unstable_by_key(|&i| {
+                let p = &s.rows[i];
+                let n = if self.growth {
+                    delta(self.baseline.as_deref(), p).map_or(i64::MIN, |d| d.private_commit_bytes)
+                } else {
+                    p.value(self.order) as i64
+                };
+                (Reverse(n), p.key())
+            })
+        }
+        if self
+            .selected
+            .is_none_or(|key| !self.indices.iter().any(|&i| s.rows[i].key() == key))
+        {
+            self.selected = self.indices.first().map(|&i| s.rows[i].key());
+        }
+    }
+    fn show(&mut self, ui: &mut Ui, r: Rect, t: &Theme, active: bool) -> bool {
+        self.step(ui);
+        let pad = if r.width() < 980. { 16. } else { 26. };
+        let x = r.left() + pad;
+        let end = r.right() - pad;
+        let y = r.top() + 16.;
+        let w = end - x;
+        if button(
+            ui,
+            rect(x, y, 94., 32.),
+            "disk",
+            local("‹  磁盘", "‹  Disks"),
+            false,
+            t,
+        ) {
+            return true;
+        }
+        title(
+            ui,
+            x + 111.,
+            y + 15.,
+            local("内存分析", "Memory"),
+            22.,
+            t.text,
+        );
+        let status = if self.error.is_some() {
+            (t.danger, local("采集失败", "Failed"))
+        } else if self.paused {
+            (t.warn, local("已冻结", "Frozen"))
+        } else {
+            (accent(t), local("实时", "Live"))
+        };
+        ui.painter()
+            .circle_filled(pos2(x + 232., y + 16.), 3.5, status.0);
+        label(ui, x + 243., y + 15., status.1, 13., status.0);
+        if let Some(s) = &self.current {
+            if w > 880. {
+                label(
+                    ui,
+                    x + 322.,
+                    y + 15.,
+                    format!(
+                        "{} {}   /   {:.1} ms",
+                        s.rows.len(),
+                        local("进程", "processes"),
+                        s.info.elapsed_us as f64 / 1000.
+                    ),
+                    12.,
+                    t.text_dim,
+                );
+            }
+            let pinned = self.baseline.is_some();
+            if button(
+                ui,
+                rect(end - 220., y, 112., 32.),
+                "pin",
+                if pinned {
+                    local("清除基线", "Clear baseline")
+                } else {
+                    local("设为基线", "Set baseline")
+                },
+                pinned,
+                t,
+            ) {
+                self.baseline = if pinned { None } else { Some(s.clone()) };
+                self.growth = !pinned;
+                self.sort();
+            }
+            if button(
+                ui,
+                rect(end - 98., y, 98., 32.),
+                "pause",
+                if self.paused {
+                    local("继续", "Resume")
+                } else {
+                    local("冻结", "Freeze")
+                },
+                self.paused,
+                t,
+            ) || active
+                && !ui.ctx().egui_wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(Key::Space))
+            {
+                self.paused = !self.paused;
+                self.next = None;
+                ui.ctx().request_repaint();
+            }
+        }
+        let mut top = y + 48.;
+        if let Some(e) = &self.error {
+            label(
+                ui,
+                x,
+                top + 8.,
+                format!(
+                    "{}  {e}",
+                    local(
+                        "刷新失败，保留上次结果",
+                        "Refresh failed, last result retained"
+                    )
+                ),
+                13.,
+                t.danger,
+            );
+            top += 28.;
+        }
+        let Some(s) = self.current.clone() else {
+            if self.error.is_none() {
+                ui.put(
+                    Rect::from_center_size(r.center(), vec2(30., 30.)),
+                    egui::Spinner::new().color(t.accent),
+                );
+            }
+            return false;
+        };
+        let ch = (r.height() * 0.209).clamp(142., 174.);
+        let gap = 14.;
+        let cw = (w - gap) / 2.;
+        for (i, commit) in [false, true].into_iter().enumerate() {
+            self.chart(
+                ui,
+                rect(x + (cw + gap) * i as f32, top, cw, ch),
+                t,
+                commit,
+                &s,
+            );
+        }
+        top += ch + gap;
+        let side = (w * 0.285).clamp(255., 370.);
+        let h = (r.bottom() - top - pad).max(140.);
+        self.table(ui, rect(x, top, w - side - gap, h), t, &s, active);
+        self.sidebar(ui, rect(end - side, top, side, h), t, &s);
+        false
+    }
+    fn chart(&self, ui: &mut Ui, r: Rect, t: &Theme, commit: bool, s: &Snapshot) {
+        let p = ui.painter();
+        p.rect_filled(r, cr(14.), t.surface);
+        let sys = s.info.system;
+        let x = r.left() + 18.;
+        let end = r.right() - 18.;
+        let y = r.top() + 23.;
+        let (name, used, total, remaining, c) = if commit {
+            (
+                local("系统提交", "Commit"),
+                sys.commit_used_bytes,
+                sys.commit_limit_bytes,
+                sys.commit_remaining_bytes,
+                violet(t),
+            )
+        } else {
+            (
+                local("物理内存", "Physical memory"),
+                sys.physical_used(),
+                sys.physical_total_bytes,
+                Some(sys.physical_available_bytes),
+                accent(t),
+            )
+        };
+        let pct = used as f64 / total.max(1) as f64;
+        let color = if pct > 0.9 { t.warn } else { c };
+        p.circle_filled(pos2(x + 4., y), 4., color);
+        title(ui, x + 16., y, name, 14., t.text);
+        value(ui, end, y, format!("{:.1}%", 100. * pct), 15., color);
+        let base = r.bottom() - 20.;
+        let num = if r.width() < 460. { 22. } else { 27. };
+        title(ui, x, y + 34., size(used), num, t.text);
+        label(
+            ui,
+            x,
+            y + 61.,
+            format!("/ {}", size(total)),
+            13.,
+            t.text_dim,
+        );
+        label(
+            ui,
+            x,
+            base,
+            if commit {
+                local("剩余可提交", "Headroom")
+            } else {
+                local("可用", "Available")
+            },
+            12.,
+            t.text_dim,
+        );
+        value(
+            ui,
+            end,
+            base,
+            remaining
+                .map(size)
+                .unwrap_or_else(|| local("超出上限", "Over limit").into()),
+            14.,
+            color,
+        );
+        let track = rect(x, base - 16., end - x, 4.);
+        p.rect_filled(track, cr(2.), t.stroke);
+        p.rect_filled(
+            rect(x, track.top(), track.width() * pct.clamp(0., 1.) as f32, 4.),
+            cr(2.),
+            color,
+        );
+        let plot = Rect::from_min_max(
+            pos2(x + if r.width() < 460. { 153. } else { 185. }, y + 17.),
+            pos2(end, base - 26.),
+        );
+        let measure = |s: &System| {
+            if commit {
+                s.commit_used_bytes
+            } else {
+                s.physical_used()
+            }
+        };
+        let history: Vec<_> = self
+            .series
+            .iter()
+            .rev()
+            .take_while(|(at, _)| s.at.duration_since(*at).as_secs() <= 60)
+            .map(|(at, v)| (*at, measure(v)))
+            .collect();
+        let min = history.iter().map(|e| e.1).min().unwrap_or(used);
+        let max = history.iter().map(|e| e.1).max().unwrap_or(used);
+        let span = (max - min).max(16 << 20) as f64;
+        let dt = history
+            .last()
+            .map_or(1., |v| (s.at - v.0).as_secs_f32().max(1.));
+        let mut prev = None;
+        for &(at, v) in history.iter().rev() {
+            let point = pos2(
+                plot.right() - (s.at - at).as_secs_f32() / dt * plot.width(),
+                plot.bottom() - plot.height() * (0.15 + 0.70 * ((v - min) as f64 / span) as f32),
+            );
+            if let Some((q, old)) = prev {
+                if at.duration_since(old) < Duration::from_millis(1800) {
+                    let mut mesh = egui::Mesh::default();
+                    for a in [q, point] {
+                        mesh.colored_vertex(a, with_alpha(c, 0.29));
+                        mesh.colored_vertex(pos2(a.x, plot.bottom()), with_alpha(c, 0.01));
+                    }
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(1, 2, 3);
+                    p.add(mesh);
+                    p.line_segment([q, point], Stroke::new(1.8, c));
+                }
+            }
+            prev = Some((point, at));
+        }
+        if let Some((pt, _)) = prev {
+            p.circle_filled(pt, 3., c);
+        }
+        if let Some(pos) = ui
+            .interact(plot, Id::new(("trend", commit)), Sense::hover())
+            .hover_pos()
+        {
+            let age = dt * ((plot.right() - pos.x) / plot.width()).clamp(0., 1.);
+            if let Some(&(at, v)) = history
+                .iter()
+                .min_by_key(|(at, _)| ((s.at - *at).as_secs_f32() - age).abs().to_bits())
+            {
+                let px = plot.right() - (s.at - at).as_secs_f32() / dt * plot.width();
+                p.vline(px, plot.y_range(), Stroke::new(1., t.text_dim));
+                value(
+                    ui,
+                    end - 4.,
+                    plot.top(),
+                    format!("−{:.0} s   {}", (s.at - at).as_secs_f32(), size(v)),
+                    12.,
+                    t.text,
+                );
+            }
+        }
+    }
+}
+fn delta(base: Option<&Snapshot>, p: &Process) -> Option<Delta> {
+    Delta::between(base?.by_key(p.key())?, p)
+}
+
+impl MemoryView {
+    fn table(&mut self, ui: &mut Ui, r: Rect, t: &Theme, s: &Snapshot, active: bool) {
+        ui.painter().rect_filled(r, cr(14.), t.surface);
+        let x = r.left() + 16.;
+        let end = r.right() - 16.;
+        let y = r.top();
+        let wide = r.width() > 680.;
+        title(ui, x, y + 28., local("进程", "Processes"), 17., t.text);
+        label(
+            ui,
+            x + if crate::i18n::current() == "zh" {
+                48.
+            } else {
+                102.
+            },
+            y + 28.,
+            format!("{} / {}", self.indices.len(), s.rows.len()),
+            12.,
+            t.text_dim,
+        );
+        let search = rect(
+            end - if wide { 218. } else { 165. },
+            y + 12.,
+            if wide { 218. } else { 165. },
+            30.,
+        );
+        ui.painter().rect_filled(search, cr(7.), t.bg_top);
+        let input = ui.put(
+            search.shrink2(vec2(9., 5.)),
+            egui::TextEdit::singleline(&mut self.filter)
+                .font(font(13.))
+                .text_color(t.text)
+                .frame(egui::Frame::NONE)
+                .hint_text(local("搜索名称或 PID", "Name or PID")),
+        );
+        if active && ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+            input.request_focus();
+        }
+        let mut reset = input.changed();
+        let delta_col = self.baseline.is_some();
+        let col = if wide { 116. } else { 96. };
+        let cols = [
+            (Metric::PrivateWs, local("私有驻留", "Private WS")),
+            (Metric::PrivateCommit, local("私有提交", "Commit")),
+            (Metric::Ws, local("工作集", "WS")),
+        ];
+        let num = if delta_col {
+            if wide {
+                4
+            } else {
+                3
+            }
+        } else {
+            3
+        };
+        let name_end = end - col * num as f32;
+        let top = y + 68.;
+        label(
+            ui,
+            x,
+            top,
+            local("名称  /  PID", "Name  /  PID"),
+            12.,
+            t.text_dim,
+        );
+        for i in 0..num {
+            let is_diff = delta_col && i == num - 1;
+            let (metric, heading) = if is_diff {
+                (Metric::PrivateCommit, local("提交变化", "Δ Commit"))
+            } else {
+                cols[i]
+            };
+            let right = name_end + (i + 1) as f32 * col;
+            let on = self.growth == is_diff && self.order == metric || is_diff && self.growth;
+            let response = ui
+                .interact(
+                    rect(right - col + 2., top - 13., col - 2., 26.),
+                    Id::new(("order", i)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                self.order = metric;
+                self.growth = is_diff;
+                reset = true;
+            }
+            let text = if on {
+                format!("{heading} ↓")
+            } else {
+                heading.into()
+            };
+            value(
+                ui,
+                right,
+                top,
+                text,
+                12.,
+                if on || response.hovered() {
+                    accent(t)
+                } else {
+                    t.text_dim
+                },
+            );
+        }
+        line(ui, x, end, y + 87., t.stroke);
+        if reset {
+            self.sort()
+        }
+        if self.indices.is_empty() {
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                local("没有匹配的进程", "No matching processes"),
+                font(15.),
+                t.text_dim,
+            );
+            if button(
+                ui,
+                Rect::from_center_size(r.center() + vec2(0., 38.), vec2(116., 32.)),
+                "clear-filter",
+                local("清除筛选", "Clear filter"),
+                false,
+                t,
+            ) {
+                self.filter.clear();
+                self.sort()
+            }
+            return;
+        }
+        let list = Rect::from_min_max(
+            pos2(r.left() + 6., y + 90.),
+            pos2(r.right() - 6., r.bottom() - 8.),
+        );
+        let height = if r.height() > 380. { 43. } else { 37. };
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("mem-table")
+            .auto_shrink([false, false]);
+        if reset {
+            scroll = scroll.vertical_scroll_offset(0.)
+        }
+        let down = active && !input.has_focus() && ui.input(|i| i.key_pressed(Key::ArrowDown));
+        let up = active && !input.has_focus() && ui.input(|i| i.key_pressed(Key::ArrowUp));
+        if up || down {
+            let index = self
+                .indices
+                .iter()
+                .position(|&i| self.selected == Some(s.rows[i].key()))
+                .unwrap_or_default();
+            let target = if up {
+                index.saturating_sub(1)
+            } else {
+                (index + 1).min(self.indices.len() - 1)
+            };
+            self.selected = Some(s.rows[self.indices[target]].key());
+            scroll = scroll
+                .vertical_scroll_offset((target as f32 * height - list.height() / 2.).max(0.));
+        }
+        let max = s.rows.first().map_or(1, |p| p.private_ws_bytes.max(1));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            scroll.show_rows(ui, height, self.indices.len(), |ui, range| {
+                for k in range {
+                    let q = &s.rows[self.indices[k]];
+                    let (_, row) = ui.allocate_space(vec2(list.width() - 10., height));
+                    let resp = ui
+                        .interact(row, Id::new(("mem-row", q.key())), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.clicked() {
+                        self.selected = Some(q.key())
+                    }
+                    let selected = self.selected == Some(q.key());
+                    let mid = row.center().y;
+                    if selected || resp.hovered() || resp.has_focus() {
+                        ui.painter().rect_filled(
+                            row.shrink2(vec2(0., 1.)),
+                            cr(7.),
+                            if selected {
+                                with_alpha(t.accent, 0.22)
+                            } else {
+                                t.surface_hi
+                            },
+                        );
+                    }
+                    if selected {
+                        ui.painter().rect_filled(
+                            rect(row.left(), mid - 10., 3., 20.),
+                            cr(2.),
+                            accent(t),
+                        );
+                    }
+                    let name = if q.name.is_empty() {
+                        local("进程", "Process")
+                    } else {
+                        &q.name
+                    };
+                    let clipped = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect(
+                        x,
+                        mid - height * 0.5,
+                        (name_end - x - 5.).max(1.),
+                        height,
+                    )));
+                    clipped.text(
+                        pos2(x, mid - 7.),
+                        Align2::LEFT_CENTER,
+                        widgets::truncate(&clipped, name, &bold(13.), name_end - x - 5.),
+                        bold(13.),
+                        t.text,
+                    );
+                    clipped.text(
+                        pos2(x, mid + 9.),
+                        Align2::LEFT_CENTER,
+                        format!("PID  {}", q.pid),
+                        font(10.8),
+                        t.text_dim,
+                    );
+                    resp.on_hover_text(format!("{}   ·   PID {}", name, q.pid));
+                    for i in 0..num {
+                        let right = name_end + (i + 1) as f32 * col;
+                        if delta_col && i == num - 1 {
+                            let d =
+                                delta(self.baseline.as_deref(), q).map(|d| d.private_commit_bytes);
+                            let text = d.map(signed).unwrap_or_else(|| {
+                                if q.created > 0 {
+                                    local("新增", "New")
+                                } else {
+                                    "—"
+                                }
+                                .into()
+                            });
+                            value(
+                                ui,
+                                right,
+                                mid,
+                                text,
+                                12.,
+                                match d {
+                                    Some(n) if n > 0 => t.warn,
+                                    Some(n) if n < 0 => accent(t),
+                                    _ => t.text_dim,
+                                },
+                            );
+                        } else {
+                            let metric = cols[i].0;
+                            let bar = metric == Metric::PrivateWs;
+                            let txt = if bar && q.unverified_zero() {
+                                local("0 待核实", "0 ?").into()
+                            } else {
+                                size(q.value(metric))
+                            };
+                            value(
+                                ui,
+                                right,
+                                mid - if bar { 3. } else { 0. },
+                                txt,
+                                12.5,
+                                if bar { t.text } else { t.text_dim },
+                            );
+                            if bar {
+                                let width = col - 24.;
+                                ui.painter().rect_filled(
+                                    rect(right - width, mid + 9., width, 3.),
+                                    cr(2.),
+                                    t.stroke,
+                                );
+                                ui.painter().rect_filled(
+                                    rect(
+                                        right - width,
+                                        mid + 9.,
+                                        width * q.private_ws_bytes as f32 / max as f32,
+                                        3.,
+                                    ),
+                                    cr(2.),
+                                    accent(t),
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui, r: Rect, t: &Theme, s: &Snapshot) {
+        ui.painter().rect_filled(r, cr(14.), t.surface);
+        let x = r.left() + 16.;
+        let end = r.right() - 16.;
+        let selected = self
+            .selected
+            .and_then(|key| s.rows.iter().find(|p| p.key() == key));
+        let body = r.shrink2(vec2(4., 10.));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("mem-side", self.selected))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let start = ui.cursor().min.y;
+                    let mut y = start + 17.;
+                    let row = |y: &mut f32, k: &str, v: String, c: Color32| {
+                        label(ui, x, *y, k, 12.5, t.text_dim);
+                        value(ui, end, *y, v, 12.5, c);
+                        *y += 24.;
+                    };
+                    if let Some(q) = selected {
+                        let name = if q.name.is_empty() {
+                            local("进程详情", "Process details")
+                        } else {
+                            &q.name
+                        };
+                        ui.painter()
+                            .with_clip_rect(ui.clip_rect().intersect(rect(
+                                x,
+                                y - 14.,
+                                end - x,
+                                29.,
+                            )))
+                            .text(
+                                pos2(x, y),
+                                Align2::LEFT_CENTER,
+                                widgets::truncate(ui.painter(), name, &bold(16.), end - x),
+                                bold(16.),
+                                t.text,
+                            );
+                        ui.interact(
+                            rect(x, y - 12., end - x, 24.),
+                            Id::new("mem-title"),
+                            Sense::hover(),
+                        )
+                        .on_hover_text(name);
+                        y += 23.;
+                        label(
+                            ui,
+                            x,
+                            y,
+                            format!(
+                                "PID {}    /    {} {}",
+                                q.pid,
+                                q.threads,
+                                local("线程", "threads")
+                            ),
+                            12.,
+                            t.text_dim,
+                        );
+                        y += 26.;
+                        row(
+                            &mut y,
+                            local("私有驻留", "Private WS"),
+                            size(q.private_ws_bytes),
+                            accent(t),
+                        );
+                        row(
+                            &mut y,
+                            local("私有提交", "Private commit"),
+                            size(q.private_commit_bytes),
+                            violet(t),
+                        );
+                        row(
+                            &mut y,
+                            local("含共享工作集", "WS incl. shared"),
+                            size(q.ws_incl_shared_bytes),
+                            t.text,
+                        );
+                        row(
+                            &mut y,
+                            local("峰值工作集", "Peak WS"),
+                            size(q.peak_ws_bytes),
+                            t.text,
+                        );
+                        row(
+                            &mut y,
+                            local("虚拟空间", "Virtual size"),
+                            size(q.virtual_bytes),
+                            t.text,
+                        );
+                        row(
+                            &mut y,
+                            local("硬缺页累计", "Hard faults"),
+                            q.hard_faults.to_string(),
+                            t.text,
+                        );
+                        let d = delta(self.baseline.as_deref(), q);
+                        if let Some(d) = d {
+                            row(
+                                &mut y,
+                                local("提交变化", "Commit change"),
+                                signed(d.private_commit_bytes),
+                                t.warn,
+                            );
+                            row(
+                                &mut y,
+                                local("驻留变化", "Private WS Δ"),
+                                signed(d.private_ws_bytes),
+                                accent(t),
+                            );
+                        }
+                        let tip = match d.map(|d| d.finding) {
+                            _ if q.unverified_zero() => {
+                                local("系统报告零值，建议复核", "Zero reported. Verify live.")
+                            }
+                            Some("commit_growth_without_similar_residency") => local(
+                                "提交增长，私有驻留未同步增长",
+                                "Commit grew faster than RAM.",
+                            ),
+                            Some("check_shared_mappings") => {
+                                local("工作集增长，建议查看共享页", "Check shared mappings.")
+                            }
+                            _ => local(
+                                "工作集含共享页，跨进程相加会重复",
+                                "Shared pages can count twice.",
+                            ),
+                        };
+                        label(
+                            ui,
+                            x,
+                            y,
+                            tip,
+                            12.,
+                            if q.unverified_zero() {
+                                t.warn
+                            } else {
+                                t.text_dim
+                            },
+                        );
+                        y += 19.;
+                        let busy = self.inspection.is_some();
+                        if widgets::button_ex(
+                            ui,
+                            rect(x, y, end - x, 32.),
+                            Id::new("inspect"),
+                            if busy {
+                                local("正在检查…", "Inspecting…")
+                            } else {
+                                local("复核并查看内存区域", "Verify & inspect pages")
+                            },
+                            None,
+                            BtnStyle::Subtle,
+                            t,
+                            !busy,
+                        )
+                        .clicked()
+                        {
+                            self.checked = Some(q.key());
+                            self.details = None;
+                            let (pid, created) = q.key();
+                            self.inspection = background(ui, move || {
+                                Ok((
+                                    deep::verify(pid, created)?,
+                                    deep::inspect(pid, created, true)?,
+                                ))
+                            });
+                        }
+                        y += 51.;
+                        if self.checked == Some(q.key()) {
+                            match &self.details {
+                                Some(Ok((v, d))) => {
+                                    title(
+                                        ui,
+                                        x,
+                                        y,
+                                        if d.partial {
+                                            local("实时复核 · 部分覆盖", "Live check · partial")
+                                        } else {
+                                            local("实时复核", "Live check")
+                                        },
+                                        13.,
+                                        t.text,
+                                    );
+                                    y += 24.;
+                                    for (k, n) in [
+                                        ("EX2  WS", v.working_set_bytes),
+                                        (local("区域提交", "Committed"), d.committed_bytes),
+                                        (local("已保留", "Reserved"), d.reserved_bytes),
+                                        (local("私有区域", "Private"), d.private_bytes),
+                                        (local("映射", "Mapped"), d.mapped_bytes),
+                                        (local("映像", "Images"), d.image_bytes),
+                                    ] {
+                                        label(ui, x, y, k, 12., t.text_dim);
+                                        value(ui, end, y, size(n), 12., t.text);
+                                        y += 22.;
+                                    }
+                                    label(
+                                        ui,
+                                        x,
+                                        y,
+                                        format!(
+                                            "{} {} · {} / {} {}",
+                                            d.regions,
+                                            local("区域", "regions"),
+                                            d.pages.examined_pages,
+                                            d.pages.eligible_pages,
+                                            local("页", "pages")
+                                        ),
+                                        12.,
+                                        t.text_dim,
+                                    );
+                                    y += 24.;
+                                    label(
+                                        ui,
+                                        x,
+                                        y,
+                                        format!(
+                                            "{} {}   /   {} {}",
+                                            d.pages.private_pages,
+                                            local("私有", "private"),
+                                            d.pages.shared_pages,
+                                            local("共享", "shared")
+                                        ),
+                                        12.,
+                                        t.text_dim,
+                                    );
+                                    y += 24.;
+                                }
+                                Some(Err(e)) => {
+                                    let resp = ui.interact(
+                                        rect(x, y - 10., end - x, 20.),
+                                        Id::new("inspect-err"),
+                                        Sense::hover(),
+                                    );
+                                    label(
+                                        ui,
+                                        x,
+                                        y,
+                                        local(
+                                            "无法复核，悬停查看原因",
+                                            "Unavailable · hover for reason",
+                                        ),
+                                        12.,
+                                        t.warn,
+                                    );
+                                    resp.on_hover_text(e);
+                                    y += 24.;
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    line(ui, x, end, y - 3., t.stroke);
+                    y += 18.;
+                    title(ui, x, y, local("系统分项", "System counters"), 14., t.text);
+                    y += 27.;
+                    let sys = s.info.system;
+                    for (k, v) in [
+                        (local("系统缓存", "Cache"), size(sys.cache_bytes)),
+                        (local("分页池", "Paged pool"), size(sys.paged_pool_bytes)),
+                        (
+                            local("非分页池", "Nonpaged pool"),
+                            size(sys.nonpaged_pool_bytes),
+                        ),
+                        (
+                            local("待核实零值", "Unverified zeros"),
+                            s.info.unverified_zero_count.to_string(),
+                        ),
+                    ] {
+                        label(ui, x, y, k, 12.5, t.text_dim);
+                        value(ui, end, y, v, 12.5, t.text);
+                        y += 24.;
+                    }
+                    ui.allocate_space(vec2(body.width() - 10., y - start));
+                });
+        });
+    }
+}

@@ -4,13 +4,17 @@ version = "2.6.1"
 edition = "2021"
 description = "Fast, fun, cross-platform disk usage analyzer with an animated sunburst"
 license = "AGPL-3.0-only"
-repository = "https://github.com/CastleYu/squirreldisk"
+repository = "https://github.com/MindCastlePlayground/OsMCP"
+
+[workspace]
+resolver = "3"
+members = ["crates/ferrotop-sys", "crates/memory", "crates/memory-mcp"]
 
 [features]
 default = ["gui"]
 # Everything needed for the desktop app. Build with --no-default-features
 # to get the tiny headless agent used on remote servers.
-gui = ["dep:eframe", "dep:egui_glow", "dep:notify", "dep:rodio", "dep:ureq", "dep:rfd", "dep:tiny-skia", "dep:miniz_oxide", "dep:ring", "dep:skrifa"]
+gui = ["dep:eframe", "dep:egui_glow", "dep:notify", "dep:rodio", "dep:ureq", "dep:rfd", "dep:tiny-skia", "dep:miniz_oxide", "dep:ring", "dep:skrifa", "dep:osmcp-memory"]
 
 [dependencies]
 eframe = { optional = true, version = "0.36", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
@@ -35,6 +39,7 @@ sha1 = "0.11.0"
 embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
+osmcp-memory = { path = "crates/memory", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security"] }
 raw-window-handle = "0.6"
 

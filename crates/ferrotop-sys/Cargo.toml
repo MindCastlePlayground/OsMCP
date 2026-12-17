@@ -1,0 +1,10 @@
+[package]
+name = "ferrotop-sys"
+version = "0.7.0"
+edition = "2024"
+license = "MIT"
+publish = false
+repository = "https://github.com/Freeflite/Ferrotop"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Wdk_System_SystemInformation", "Win32_Foundation", "Win32_System_ProcessStatus"] }

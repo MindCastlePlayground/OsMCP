@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\z')][string]$Version,
     [Parameter(Mandatory)][string]$GuiExe,
     [Parameter(Mandatory)][string]$ConsoleExe,
+    [Parameter(Mandatory)][string]$MemoryExe,
     [Parameter(Mandatory)][string]$OutDir
 )
 
@@ -13,6 +14,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 $files = [ordered]@{
     'squirreldisk.exe' = $GuiExe
     'squirreldisk.com' = $ConsoleExe
+    'memory-mcp.exe' = $MemoryExe
+    'LICENSE-Ferrotop' = Join-Path $repo 'crates/ferrotop-sys/LICENSE'
     'README.md' = Join-Path $repo 'README.md'
     'LICENSE' = Join-Path $repo 'LICENSE'
 }
@@ -23,7 +26,7 @@ foreach ($name in @($files.Keys)) {
 }
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 [System.IO.Directory]::CreateDirectory($output) | Out-Null
-$zipName = "SquirrelDisk-Local-$Version-Windows-x64.zip"
+$zipName = "OsMCP-$Version-Windows-x64.zip"
 $zipPath = Join-Path $output $zipName
 $tempPath = Join-Path $output ([guid]::NewGuid().ToString() + '.tmp')
 try {

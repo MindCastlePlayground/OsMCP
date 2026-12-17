@@ -32,6 +32,8 @@ pub enum Step {
     Move(Aim, f64),
     Down,
     Up,
+    Text(&'static str),
+    Key(egui::Key),
     Scan(&'static str),
     WaitScan,
     Navigate(&'static str),
@@ -50,6 +52,26 @@ fn click() -> Vec<Step> {
 fn script(name: &str) -> Vec<Step> {
     let mut s = Vec::new();
     match name {
+        // 1180 × 760. Pointer and keyboard inputs exercise the native memory UI.
+        #[cfg(windows)]
+        "memory" => {
+            let mut select = |x: f32, y: f32, delay: f64| {
+                s.extend([Wait(delay), Move(Aim::Frac(x / 1180., y / 760.), 0.18), Wait(0.1)]);
+                s.extend(click());
+            };
+            select(896., 50., 0.5);
+            select(992., 32., 1.8);
+            select(1105., 32., 0.6);
+            select(693., 265., 1.3);
+            s.extend([Wait(0.15), Text("squirreldisk"), Wait(1.5)]);
+            s.extend([Move(Aim::Frac(0.84, 0.71), 0.22), Wait(0.1)]);
+            s.extend(click());
+            s.extend([Wait(1.5), Move(Aim::Frac(0.59, 0.35), 0.2), Wait(0.1)]);
+            s.extend(click());
+            s.extend([Wait(0.15), Text("zzzz"), Wait(1.6), Move(Aim::Frac(0.36, 0.69), 0.2), Wait(0.1)]);
+            s.extend(click());
+            s.extend([Wait(0.45), Key(egui::Key::ArrowDown), Wait(1.8), Key(egui::Key::Escape), Wait(2.0)]);
+        }
         // Home → scan → live chart → hover → zoom in → back out
         "hero" => {
             s.extend([Record(true), Wait(0.9), Move(Aim::Mark("scan:/"), 0.9), Wait(0.25)]);
@@ -300,6 +322,16 @@ impl App {
             let elapsed = now - d.step_start;
             let done = match &step {
                 Wait(s) => elapsed >= *s,
+                Text(text) => {
+                    d.events.push(Event::Text(text.to_string()));
+                    true
+                }
+                Key(key) => {
+                    for pressed in [true, false] {
+                        d.events.push(Event::Key { key: *key, physical_key: Some(*key), pressed, repeat: false, modifiers: Default::default() });
+                    }
+                    true
+                }
                 Move(aim, dur) => {
                     let target = self.aim_pos(aim, ctx);
                     let k = ease(elapsed / dur);

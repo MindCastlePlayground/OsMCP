@@ -52,6 +52,15 @@ impl App {
             p.text(Pos2::new(x0 + 58.0, y + 8.0), Align2::LEFT_TOP, "SquirrelDisk Local", widgets::brand(26.0), theme.text);
             p.text(Pos2::new(x0 + 59.0, y + 40.0), Align2::LEFT_TOP, tr("See what's using your disk space, and clean it up safely."), font(13.0), theme.text_dim);
         }
+        #[cfg(windows)]
+        {
+            let label = super::memory::local("内存分析", "Memory");
+            let rect = Rect::from_center_size(Pos2::new(x0 + w - 102.0, y + 26.0), Vec2::new(108.0, 36.0));
+            if widgets::button(ui, rect, Id::new("memory"), label, None, BtnStyle::Primary, &theme).clicked()
+                || (self.modal.is_none() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::M))) {
+                self.screen = Screen::Memory;
+            }
+        }
         let gear = Rect::from_center_size(Pos2::new(x0 + w - 18.0, y + 26.0), Vec2::splat(36.0));
         if widgets::icon_button(ui, gear, Id::new("settings"), Icon::Gear, &theme, true).clicked() {
             self.open_modal(Modal::Settings);

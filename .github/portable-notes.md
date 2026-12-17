@@ -1,4 +1,4 @@
-扫描页右上角新增「旭日图 / 树状图」切换。切换时保留当前目录和扫描结果，下次启动沿用所选视图。
+在 SquirrelDisk 首页选择「内存分析」或启动 `squirreldisk.exe --memory`。右侧可核对选中进程的内存区域与页属性。独立的 `memory-mcp.exe` 用标准输入输出提供内存工具，启动时无需打开桌面。运行 `memory-mcp.exe --once --redact` 可查看不含进程名的单次快照。
 
 ### Windows x64 绿色版
 

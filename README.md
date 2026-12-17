@@ -1,8 +1,59 @@
-# SquirrelDisk Local
+# OsMCP
 
-基于 [adileo/squirreldisk v2.6.1](https://github.com/adileo/squirreldisk/tree/d771c1034af4abf4d7567368a83e566156255111) 的个人维护版。保留旭日图、树状图、文件变更监视、重复文件查找和命令行扫描。上游发布的安装包不含本仓库的改动。
+Windows x64 桌面把内存分析和 SquirrelDisk 磁盘扫描放在同一个 egui 窗口。独立的 `memory-mcp.exe` 通过标准输入输出提供七个工具，可在桌面关闭时单独运行。两端复用 [Rust 内存库](crates/memory)，各自采样，快照 ID 在本进程内有效。Linux 和 macOS 保留原来的磁盘功能。
 
-从 [Releases](https://github.com/CastleYu/squirreldisk/releases/latest) 下载 Windows x64 绿色版，完整解压到本地可写目录。启动 `squirreldisk.exe`，扫描时可在右上角切换旭日图和树状图。升级时退出程序并保留自己的 `portable` 目录。
+## 从桌面看内存
+
+启动 `squirreldisk.exe`，在首页点击「内存分析」或按 Ctrl+M。也可以运行 `squirreldisk.exe --memory` 直接进入。加 `--redact` 可在内存页隐藏可执行文件名。原来的磁盘扫描、旭日图、树状图和查重仍在首页。
+
+1. 看上方两条曲线。左边的可用物理内存包含可回收的待机页。右边是系统已提交量与上限的差额。两者中任何一项接近用尽都值得检查。曲线显示最近一分钟内采集到的样本，悬停查看实际值，横条显示总量占比。
+2. 用 Ctrl+F 搜索名称或 PID。点击列名排序，用上下键定位进程。「设为基线」后按私有提交增长排序。「冻结」或空格键暂停刷新，Esc 回到磁盘页。
+3. 选择「复核并查看内存区域」读取当前进程的区域与页属性。此操作读取当时的计数器，冻结的快照保持原值。权限不足或进程已退出时可悬停查看原因。
+
+私有驻留反映进程独占的物理页。私有提交反映系统承诺提供的容量，申请后还未触页时可能只有提交量增加。工作集包含共享页，多个进程同时映射一段内存会被重复计入。系统缓存、内核池和进程统计也有重叠。两次读数只能说明变化，不能确诊泄漏。
+
+## 独立内存 MCP
+
+在支持 stdio 的客户端中填写可执行文件的绝对路径。下面是常用的 JSON 配置，按解压位置修改路径。
+
+```json
+{
+  "mcpServers": {
+    "osmcp-memory": {
+      "command": "C:\\Tools\\OsMCP\\memory-mcp.exe",
+      "args": ["--redact"]
+    }
+  }
+}
+```
+
+默认按需取样。去掉 `--redact` 可让客户端看到进程短名，增加 `--observe` 以每秒一次的频率在内存记录历史。运行 `memory-mcp.exe --once --redact` 可直接打印一次匿名概览。服务不需要桌面进程、额外运行时或内核驱动。
+
+| 工具 | 如何使用 |
+| --- | --- |
+| `mem_overview` | 获取两项余量、内核池、按私有驻留排序的前五和待核实零值。默认复用 1 秒内的读数，`max_age_ms=0` 要求采新样本，`pin=true` 保留基线。 |
+| `mem_top` | 指定 `snapshot_id`。可选 `sort_by` 为 `private_ws`、`private_commit`、`ws`，`group_by` 为 `process`、`name`、`tree`。先按 `filter` 匹配名称或 PID，再聚合。翻页沿用原参数并传 `cursor`。默认 5 项，最多 50 项。 |
+| `mem_process` | 传同帧的 `snapshot_id` 和 `process_ref`。用 `verify=true` 另读一次 EX2 计数并返回可用性与时间。 |
+| `mem_breakdown` | `scope=system` 读取页列表，`regions` 和 `pages` 还需进程引用。只返回摘要，不返回虚拟地址或内存内容。 |
+| `mem_diff` | 传先后的 `before_id` 与 `after_id`。按 PID 和创建时间识别进程，给出增长、下降、新增、消失和无法比较的记录。 |
+| `mem_history` | 指定 `points` 取最近 1 至 600 点。观察模式下，传 `process_ref` 和 `watch=true` 可开始关注该进程。后续使用原引用查询。事前未记录时返回 `not_recorded`。 |
+| `mem_forget` | 指定 `snapshot_id` 释放本会话快照，或传 `history=true` 清空时间序列和关注列表。不会操作其他进程或系统缓存。 |
+
+每次会话最多保留最近两份普通快照（30 秒）和两份固定基线（30 分钟），超出缓存估算上限 32 MiB 时拒绝保留。过期引用会返回错误。观察模式仅记录整机和最多 16 个指定进程。活体深查对同一句柄复核身份，一次最多查询 4,096 个区域、65,536 个页，循环时间预算 500 ms。请检查 `partial`、原因和页覆盖范围。压缩存储统计目前返回不可用。
+
+所有工具均提供输出模式和结构化对象。容量单位为字节，时间戳为 Unix 毫秒。进程名是外部数据。服务仅访问本机计数器、内存区域元数据和页属性，不读取命令行、环境变量、窗口标题或内存内容。客户端会接收查询结果，请根据客户端的数据处理方式决定是否隐藏名称。磁盘 MCP 继续由 [DiskMCP](https://github.com/MindCastlePlayground/DiskMCP) 独立提供。
+
+## 上游与版本引用
+
+此仓库独立维护。下列链接固定到集成或调研时使用的版本，便于查阅原实现和许可。
+
+| 项目 | 版本与来源 | 本仓库的使用方式 |
+| --- | --- | --- |
+| SquirrelDisk | [adileo/squirreldisk v2.6.1](https://github.com/adileo/squirreldisk/tree/d771c1034af4abf4d7567368a83e566156255111) · [CastleYu/squirreldisk 2.6.1-2](https://github.com/CastleYu/squirreldisk/tree/5f2fabf4407f8727a21f9702f9d52ef529d84280) | 沿用原有磁盘功能、隐私修改和提交历史，直接扩展 egui 桌面。保留 AGPL-3.0-only。 |
+| Ferrotop | [Freeflite/Ferrotop 0.7.0](https://github.com/Freeflite/Ferrotop/tree/775e0b427315bb73be3a82bb6aa054d6c2375267) | [ferrotop-sys 子集](crates/ferrotop-sys) 保留内存计数器、进程枚举和缓冲区检查，移除逐线程解析与控制功能。[MIT 许可](crates/ferrotop-sys/LICENSE)。 |
+| Argus | [0.8.0](https://github.com/Ray-lea/Argus/releases/tag/v0.8.0) · [源码 9d38a50](https://github.com/Ray-lea/Argus/tree/9d38a50d4de810d5ab83042616555cce244fedb0) | 参考只读查询和按需下钻设计。 |
+| System Informer | [4eae94e](https://github.com/winsiderss/systeminformer/tree/4eae94e1156a472b92e3e81c95b501442e4402fd) | 参考区域、页列表和工作集属性的分层方式。 |
+| memtaskman | [c635a26](https://github.com/Yogpod/memtaskman/tree/c635a26cf8dcc0f17a24a587d65f7a680297b9bc) | 参考驻留、提交和缺失原因的解释方式。 |
 
 ## 数据会去哪里
 
@@ -23,10 +74,10 @@
 安装稳定版 Rust。Debian 或 Ubuntu 的图形版还需 `libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev`。
 
 ```sh
-git clone https://github.com/CastleYu/squirreldisk.git
-cd squirreldisk
-cargo build --release --locked
-cargo test --locked
+git clone https://github.com/MindCastlePlayground/OsMCP.git
+cd OsMCP
+cargo build --release --locked -p squirreldisk -p memory-mcp
+cargo test --workspace --locked
 ```
 
 Windows 桌面程序位于 `target\release\squirreldisk.exe`。在 PowerShell 里运行以下命令，可同时生成等待命令结束并显示输出的控制台入口。
@@ -51,7 +102,7 @@ Linux 和 macOS 可运行 `./target/release/squirreldisk` 打开界面，或用 
 
 可在可执行文件旁创建 `portable` 文件夹，或用 `SQUIRRELDISK_CONFIG_DIR` 指定本地配置目录。便携目录可能包含账号配置，请勿提交到仓库。系统右键菜单和命令行集成可在设置中手动启用。
 
-维护时请保留 `origin` 指向本仓库，`upstream` 指向 [adileo/squirreldisk](https://github.com/adileo/squirreldisk)。合并上游改动后重点检查启动任务、本地遍历、查重和打包脚本。Linux CI 使用 `strace` 检查命令行扫描是否出现 IPv4、IPv6 或外部网络工具调用。
+运行 `cargo run --locked --release -p osmcp-memory --example verify` 可在 Windows x64 测量全机采样和 EX2 一致率。只打印匿名汇总。Linux CI 使用 `strace` 检查命令行扫描是否出现 IPv4、IPv6 或外部网络工具调用。
 
 ## 发布 Windows 绿色版
 

@@ -2,6 +2,8 @@ pub mod app;
 pub mod cloud;
 pub mod fx;
 pub mod home;
+#[cfg(windows)]
+pub mod memory;
 pub mod integration;
 pub mod modals;
 pub mod placement;

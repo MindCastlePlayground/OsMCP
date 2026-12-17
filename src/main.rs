@@ -154,7 +154,7 @@ fn run_gui(folder: Option<std::path::PathBuf>) {
     use eframe::egui;
     let icon = app_icon();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("SquirrelDisk Local")
+        .with_title("OsMCP · SquirrelDisk")
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([860.0, 560.0])
         .with_drag_and_drop(true)
@@ -174,6 +174,10 @@ fn run_gui(folder: Option<std::path::PathBuf>) {
     if let Err(e) = eframe::run_native("SquirrelDisk", options, Box::new(|cc| {
         let mut app = ui::app::App::new(cc);
         app.open_at_start = folder;
+        #[cfg(windows)]
+        if std::env::args().nth(1).as_deref() == Some("--memory") {
+            app.screen = ui::app::Screen::Memory;
+        }
         Ok(Box::new(app))
     })) {
         eprintln!("SquirrelDisk failed to start: {e}");
