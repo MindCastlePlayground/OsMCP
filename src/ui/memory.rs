@@ -649,6 +649,50 @@ fn delta(base: Option<&Snapshot>, p: &Process) -> Option<Delta> {
     Delta::between(base?.by_key(p.key())?, p)
 }
 
+fn column_help(ui: &mut Ui, metric: Metric, is_diff: bool, t: &Theme) {
+    let (title, description) = match (metric, is_diff) {
+        (_, true) => (
+            local("提交变化 · 相比基线增减了多少？", "Change in private commit"),
+            local(
+                "同一进程当前的私有提交减去基线值。\n正数表示增加，负数表示减少。私有驻留可能不变。",
+                "Current private commit minus the baseline for the same process. Positive means growth, negative means a decrease. Private RAM may stay the same.",
+            ),
+        ),
+        (Metric::PrivateWs, false) => (
+            local("私有驻留 · 进程独占了多少物理内存？", "Private working set · Exclusive RAM"),
+            local(
+                "当前工作集中，只有这个进程能用的物理内存。\n工作集已包含私有驻留，两列相加会重复计算。",
+                "The part of the working set that only this process can use. Adding it to the working set would count it twice.",
+            ),
+        ),
+        (Metric::PrivateCommit, false) => (
+            local("私有提交 · 系统承诺了多少内存？", "Private commit · Guaranteed memory"),
+            local(
+                "Windows 承诺为这个进程提供的私有内存。\n还没使用或已换出的部分仍算提交。\n已驻留的部分也算在工作集里，三列不能相加。",
+                "Private memory Windows has committed to this process. Some may be untouched or paged out, and some may already be in the working set. Adding all three columns would double-count memory.",
+            ),
+        ),
+        (Metric::Ws, false) => (
+            local("工作集 · 算上共享部分占了多少内存？", "Working set · Resident memory"),
+            local(
+                "包括私有驻留和当前驻留的可共享内存。\n跨进程相加，可能会重复计算同一块共享内存。",
+                "Private and shareable memory currently in RAM. Adding working sets across processes can count the same shared pages more than once.",
+            ),
+        ),
+    };
+    ui.set_max_width(330.);
+    ui.spacing_mut().item_spacing.y = 5.;
+    ui.label(egui::RichText::new(title).font(bold(14.)).color(accent(t)));
+    ui.label(description);
+    if !is_diff {
+        ui.separator();
+        ui.label(local(
+            "例如，私有提交 200 MiB，私有驻留 80 MiB。\n加上可共享的 40 MiB，工作集是 120 MiB。",
+            "For example, of 200 MiB committed privately, 80 MiB is in RAM. With 40 MiB of shareable RAM, the working set is 120 MiB.",
+        ));
+    }
+}
+
 impl MemoryView {
     fn table(&mut self, ui: &mut Ui, r: Rect, t: &Theme, s: &Snapshot, active: bool) {
         ui.painter().rect_filled(r, cr(14.), t.surface);
@@ -751,7 +795,8 @@ impl MemoryView {
                     Id::new(("order", i)),
                     Sense::click(),
                 )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_ui(|ui| column_help(ui, metric, is_diff, t));
             if response.clicked() {
                 self.order = metric;
                 self.growth = is_diff;
