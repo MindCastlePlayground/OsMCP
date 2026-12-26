@@ -86,6 +86,9 @@ fn description(i: usize) -> &'static str {
 }
 
 impl PageScan {
+    pub(super) fn needs_first_read(&self) -> bool {
+        self.report.is_none() && self.pending.is_none() && self.error.is_none()
+    }
     pub(in crate::ui::memory) fn pin(&mut self, enabled: bool) {
         self.pinned = if enabled { self.report.clone() } else { None };
     }

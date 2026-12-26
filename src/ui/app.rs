@@ -223,6 +223,8 @@ pub enum Screen {
     Home,
     #[cfg(windows)]
     Memory,
+    #[cfg(windows)]
+    Performance,
     Session(usize),
     Dupes,
 }
@@ -297,6 +299,10 @@ pub struct App {
     pub screen: Screen,
     #[cfg(windows)]
     pub memory: Option<super::memory::MemoryView>,
+    #[cfg(windows)]
+    pub performance: Option<super::performance::Performance>,
+    #[cfg(windows)]
+    pub admin: super::admin::Admin,
     pub sessions: Vec<Session>,
     pub volumes: Vec<Volume>,
     pub volumes_at: Instant,
@@ -454,12 +460,21 @@ impl App {
             settings.chart_style = style;
         }
         let lang = crate::i18n::resolve(&std::env::var("SQUIRRELDISK_LANG").unwrap_or_else(|_| settings.language.clone()));
+        let mut app = Self::with_settings(cc, settings, lang);
+        app.debug = super::debug::Debug::from_env();
+        app.director = super::director::Director::from_env();
+        app.placing = if std::env::var("SQD_WINDOW").is_ok() { u8::MAX } else { 0 };
+        app
+    }
+
+    pub(crate) fn with_settings(cc: &eframe::CreationContext<'_>, settings: Settings, lang: &str) -> Self {
         crate::i18n::set_language(lang);
         install_fonts(&cc.egui_ctx, lang, false);
         let theme = theme::by_name(&settings.theme);
         let (gl, gl_error) = match cc.gl.as_ref().map(|gl| SunburstGl::new(gl)) {
             Some(Ok(r)) => (Some(Arc::new(Mutex::new(r))), None),
             Some(Err(e)) => (None, Some(e)),
+            None if cc.winit_window().is_none() => (None, None),
             None => (None, Some("no OpenGL context".into())),
         };
         if let Some(e) = &gl_error {
@@ -483,6 +498,10 @@ impl App {
             screen: Screen::Home,
             #[cfg(windows)]
             memory: None,
+            #[cfg(windows)]
+            performance: None,
+            #[cfg(windows)]
+            admin: super::admin::Admin::new(),
             sessions: Vec::new(),
             volumes: disks::list(),
             volumes_at: Instant::now(),
@@ -503,7 +522,7 @@ impl App {
             bin_bounce: 0.0,
             applied_theme: String::new(),
             gl_error,
-            debug: super::debug::Debug::from_env(),
+            debug: Default::default(),
             ssh_tried: HashSet::new(),
             lang_picker: false,
             settings_scroll: 0.0,
@@ -512,11 +531,11 @@ impl App {
             home_content_h: 0.0,
             logo: None,
             dock: DockState::default(),
-            director: super::director::Director::from_env(),
+            director: None,
             marks: Default::default(),
             open_at_start: None,
             cli_job: None,
-            placing: if std::env::var("SQD_WINDOW").is_ok() { u8::MAX } else { 0 },
+            placing: u8::MAX,
             font_scripts: 0,
             chrome: if cfg!(target_os = "macos") { (15.0, 68.0) } else { (22.0, 0.0) },
             #[cfg(unix)]
@@ -613,6 +632,10 @@ impl App {
             if let Some(view) = &self.memory {
                 scripts |= view.name_scripts();
             }
+        }
+        #[cfg(windows)]
+        if let Some(view) = &self.performance {
+            scripts |= view.scripts;
         }
         for s in self.sessions.iter_mut() {
             let t = s.tree.read().unwrap();
@@ -888,16 +911,18 @@ fn apply_fs_changes(tree: &SharedTree, paths: Vec<PathBuf>) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let native = frame.winit_window().is_some();
         #[cfg(windows)]
         let was_memory = self.screen == Screen::Memory;
         #[cfg(target_os = "macos")]
-        match super::macos::traffic_lights(frame) {
-            Some(Some(c)) => self.chrome = c,
-            // full screen: same bar, starting at the window's edge
-            Some(None) => self.chrome.1 = 0.0,
-            None => {}
+        if native {
+            match super::macos::traffic_lights(frame) {
+                Some(Some(c)) => self.chrome = c,
+                // full screen: same bar, starting at the window's edge
+                Some(None) => self.chrome.1 = 0.0,
+                None => {}
+            }
         }
-        let _ = &frame;
         self.place_window(&ctx, frame);
         if let Some(folder) = self.open_at_start.take() {
             let mount = folder.to_string_lossy();
@@ -906,19 +931,27 @@ impl eframe::App for App {
                 None => self.start_session(Target::Folder(folder)),
             }
         }
-        let now = Instant::now();
-        self.dt = now.duration_since(self.last_frame).as_secs_f32().clamp(0.001, 0.1);
-        self.last_frame = now;
+        if native {
+            let now = Instant::now();
+            self.dt = now.duration_since(self.last_frame).as_secs_f32().clamp(0.001, 0.1);
+            self.last_frame = now;
+        } else {
+            self.dt = ctx.input(|i| i.predicted_dt);
+        }
         self.time += self.dt as f64;
         self.apply_theme(&ctx);
         self.direct(&ctx);
         self.marks.clear();
-        self.debug_hooks(&ctx);
+        if native {
+            self.debug_hooks(&ctx);
+        }
         self.poll_sessions();
         #[cfg(unix)]
         self.publish_scans();
         self.fonts_for_names(&ctx);
-        self.update_dock(&ctx);
+        if native {
+            self.update_dock(&ctx);
+        }
         if self.volumes_at.elapsed() > Duration::from_secs(5) && self.screen == Screen::Home {
             self.volumes = disks::list();
             self.volumes_at = Instant::now();
@@ -937,6 +970,8 @@ impl eframe::App for App {
             Screen::Home => self.home_ui(ui, screen),
             #[cfg(windows)]
             Screen::Memory => self.memory_ui(ui, screen),
+            #[cfg(windows)]
+            Screen::Performance => self.performance_ui(ui, screen),
             Screen::Dupes => self.dupes_ui(ui, screen),
             Screen::Session(i) => {
                 if i < self.sessions.len() {
@@ -996,6 +1031,11 @@ impl eframe::App for App {
             }
         }
 
+        #[cfg(windows)]
+        if self.screen != Screen::Performance {
+            self.performance = None;
+        }
+
         // repaint policy: animate when something moves, poll slowly while scanning
         let scanning = self.sessions.iter().any(|s| s.is_scanning() || s.delete.is_some());
         let animating = self.drag.is_some()
@@ -1005,7 +1045,7 @@ impl eframe::App for App {
                 Screen::Session(i) => self.sessions.get(i).is_some_and(|s| if self.settings.chart_style == "treemap" { !s.treemap.settled } else { !s.anim.settled }),
                 Screen::Home => false,
                 #[cfg(windows)]
-                Screen::Memory => false,
+                Screen::Memory | Screen::Performance => false,
                 Screen::Dupes => self.dupes.as_ref().is_some_and(|d| d.is_scanning()),
             };
         if animating || (self.settings.shader_fx && matches!(self.screen, Screen::Session(_))) {

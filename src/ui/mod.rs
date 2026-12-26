@@ -4,6 +4,10 @@ pub mod fx;
 pub mod home;
 #[cfg(windows)]
 pub mod memory;
+#[cfg(windows)]
+pub mod admin;
+#[cfg(windows)]
+pub mod performance;
 pub mod integration;
 pub mod modals;
 pub mod placement;

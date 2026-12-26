@@ -196,6 +196,15 @@ impl App {
                 ui.set_clip_rect(body.intersect(ui.clip_rect()));
                 let top = body.top() + 8.0 - scroll;
                 let mut y = top;
+                #[cfg(windows)]
+                {
+                    use super::memory::local;
+                    ui.painter().text(Pos2::new(x0, y + 12.), Align2::LEFT_CENTER, local("默认以管理员身份启动", "Start as administrator"), bold(14.), theme.text);
+                    ui.painter().text(Pos2::new(x0, y + 32.), Align2::LEFT_CENTER, local("下次打开时请求 Windows 授权。取消后仍可以普通权限使用。", "Request elevation on launch. Cancel to continue with standard access."), font(12.), theme.text_dim);
+                    let tgl = Rect::from_center_size(Pos2::new(x0 + w - 22., y + 22.), Vec2::new(44., 26.));
+                    widgets::toggle(ui, tgl, Id::new("set-admin"), &mut s.start_as_admin, &theme);
+                    y += 58.;
+                }
                 ui.painter().text(Pos2::new(x0, y), Align2::LEFT_TOP, tr("THEME"), bold(11.0), theme.text_faint);
                 y += 20.0;
                 let cols = 4;
@@ -433,10 +442,14 @@ impl App {
             }
         }
         let changed = serde_json::to_string(&s).ok() != serde_json::to_string(&self.settings).ok();
-        self.settings = s;
         if changed {
-            self.settings.save();
+            if let Err(e) = s.try_save() {
+                #[cfg(windows)]
+                { s.start_as_admin = self.settings.start_as_admin; }
+                self.toasts.push(e.to_string(), self.theme.danger);
+            }
         }
+        self.settings = s;
         if close || bd { None } else { Some(Modal::Settings) }
     }
 

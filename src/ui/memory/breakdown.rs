@@ -15,7 +15,7 @@ pub(super) struct Panel {
     parts_sort: Sort,
     apps_sort: Sort,
     grouped_by_tag: bool,
-    show_pages: bool,
+    pub(super) show_pages: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -306,6 +306,9 @@ impl Panel {
         let w = (r.width() - 14.) / 2.;
         let left = rect(r.left(), r.top(), w, r.height());
         if self.show_pages {
+            if scan.needs_first_read() {
+                scan.open(ui);
+            }
             if scan.show(ui, left, t, &mut self.parts_sort, &mut self.source) {
                 self.show_pages = false;
             }

@@ -90,6 +90,12 @@ impl Location {
     }
 
     fn request(&mut self, ui: &Ui, key: Identity, action: Action) {
+        #[cfg(all(test, feature = "visual-tests"))]
+        if crate::visual::running() {
+            assert!(matches!(action, Action::Read), "no shell actions in visual tests");
+            self.result = Some(Ok(PathBuf::from(r"C:\Demo").join(super::fixture::image_name(key))));
+            return;
+        }
         self.open_error = None;
         self.copied_until = None;
         self.pending = background(ui, move || {

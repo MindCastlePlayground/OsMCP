@@ -159,6 +159,14 @@ pub struct Toasts {
 }
 
 impl Toasts {
+    #[cfg(all(windows, test, feature = "visual-tests"))]
+    pub(crate) fn settle_for_capture(&mut self) {
+        let visible = Instant::now() - std::time::Duration::from_secs(1);
+        for toast in &mut self.list {
+            toast.born = visible;
+        }
+    }
+
     pub fn push(&mut self, text: String, color: Color32) {
         self.list.push(Toast { text, color, born: Instant::now(), y: -1.0 });
         if self.list.len() > 4 {

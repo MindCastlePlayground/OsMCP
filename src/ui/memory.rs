@@ -5,6 +5,8 @@ mod guide;
 mod location;
 mod tags;
 mod usage;
+#[cfg(all(test, feature = "visual-tests"))]
+mod fixture;
 
 use usage::{Sample, Source};
 
@@ -35,7 +37,7 @@ pub fn local(zh: &'static str, en: &'static str) -> &'static str {
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
-fn size(n: u64) -> String {
+pub(super) fn size(n: u64) -> String {
     if n >= 1 << 30 {
         format!("{:.2} GiB", n as f64 / 1073741824.)
     } else if n >= 1 << 20 {
@@ -119,21 +121,21 @@ fn line(ui: &Ui, x: f32, x1: f32, y: f32, c: Color32) {
     ui.painter()
         .line_segment([pos2(x, y), pos2(x1, y)], Stroke::new(1., c));
 }
-fn accent(t: &Theme) -> Color32 {
+pub(super) fn accent(t: &Theme) -> Color32 {
     if t.dark {
         Color32::from_rgb(93, 222, 199)
     } else {
         Color32::from_rgb(0, 128, 117)
     }
 }
-fn violet(t: &Theme) -> Color32 {
+pub(super) fn violet(t: &Theme) -> Color32 {
     if t.dark {
         super::theme::lighten(t.accent, 0.16)
     } else {
         t.accent
     }
 }
-fn warning(t: &Theme) -> Color32 {
+pub(super) fn warning(t: &Theme) -> Color32 {
     if t.dark {
         t.warn
     } else {
@@ -161,6 +163,8 @@ fn background<T: Send + 'static>(
     ui: &Ui,
     job: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Pending<T> {
+    #[cfg(all(test, feature = "visual-tests"))]
+    assert!(!crate::visual::running(), "missing fixture for memory operation");
     let (tx, rx) = mpsc::sync_channel(1);
     let ctx = ui.ctx().clone();
     std::thread::spawn(move || {
@@ -216,8 +220,9 @@ impl App {
         ];
         let pad = if screen.width() < 980. { 16. } else { 26. };
         let right = screen.right() - pad - 236.;
-        let width = (screen.width() - 810.).clamp(120., 330.);
+        let width = (screen.width() - 912.).clamp(120., 330.);
         let area = rect(right - width, screen.top() + 16., width, 32.);
+        self.admin_button(ui, rect(area.left() - 132., area.top(), 122., 32.));
         let (track, changed) = widgets::chart_picker(
             ui,
             Id::new("memory-chart"),
@@ -274,6 +279,25 @@ impl App {
     }
 }
 impl MemoryView {
+    pub(super) fn route(&self) -> &'static str {
+        match &self.breakdown {
+            Some(p) if p.show_pages => "--memory-pages",
+            Some(p) if p.commit => "--memory-commit",
+            Some(_) => "--memory-physical",
+            None => "--memory",
+        }
+    }
+
+    pub(crate) fn resume(route: &str, redacted: bool) -> Self {
+        let mut view = Self { redacted, ..Default::default() };
+        if matches!(route, "--memory-pages" | "--memory-commit" | "--memory-physical") {
+            let mut panel = breakdown::Panel::new(route == "--memory-commit", true);
+            panel.show_pages = route == "--memory-pages";
+            view.breakdown = Some(panel);
+        }
+        view
+    }
+
     pub(super) fn name_scripts(&self) -> u32 {
         self.process_scripts | self.location.scripts()
     }
@@ -312,6 +336,10 @@ impl MemoryView {
                 Ok(_) => {}
                 Err(e) => self.error = Some(e),
             }
+        }
+        #[cfg(all(test, feature = "visual-tests"))]
+        if crate::visual::running() {
+            return;
         }
         if self.paused || ui.input(|i| i.viewport().minimized.unwrap_or(false)) {
             return;
@@ -432,7 +460,7 @@ impl MemoryView {
             .circle_filled(pos2(x + 232., y + 16.), 3.5, status.0);
         label(ui, x + 243., y + 15., status.1, 13., status.0);
         if let Some(s) = &self.current {
-            if w > 880. {
+            if w > 1040. {
                 label(
                     ui,
                     x + 322.,

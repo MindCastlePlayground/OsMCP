@@ -67,5 +67,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $title = "OsMCP $env:VERSION · Windows x64 绿色版"
-          $target = if ($env:GITHUB_REF_TYPE -eq 'tag') { @('--verify-tag') } else { @('--target', $env:GITHUB_SHA) }
+          [string[]]$target = if ($env:GITHUB_REF_TYPE -eq 'tag') { @('--verify-tag') } else { @('--target', $env:GITHUB_SHA) }
           gh release create $env:RELEASE_TAG $env:ZIP "$env:ZIP.sha256" @target --title $title --notes-file .github/portable-notes.md --latest

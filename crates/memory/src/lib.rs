@@ -1,4 +1,6 @@
 #![cfg(windows)]
+pub mod cpu;
+pub mod gpu;
 pub mod deep;
 pub mod pages;
 mod diff;

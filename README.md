@@ -1,6 +1,21 @@
 # OsMCP
 
-Windows x64 桌面把内存分析和 SquirrelDisk 磁盘扫描放在同一个 egui 窗口。独立的 `memory-mcp.exe` 通过标准输入输出提供七个工具，可在桌面关闭时单独运行。两端复用 [Rust 内存库](crates/memory)，各自采样，快照 ID 在本进程内有效。Linux 和 macOS 保留原来的磁盘功能。
+Windows x64 桌面提供实时性能、内存分析和磁盘扫描。独立的 `memory-mcp.exe` 通过标准输入输出提供七个内存工具，可在桌面关闭时单独运行。两端复用 [Rust 内存库](crates/memory)，各自采样，快照 ID 在本进程内有效。Linux 和 macOS 保留原来的磁盘功能。
+
+## 查看 CPU、GPU 和显存
+
+在首页点「实时性能」或按 Ctrl+P。也可运行 `squirreldisk.exe --performance` 直接打开，加 `--redact` 隐藏进程名。曲线保留最近 60 秒，指向曲线可查看历史读数。点击卡片标题或表头按该项排序，再点表头切换方向。按 Ctrl+F 搜索进程名或完整 PID，空格冻结或继续，Esc 回到首页。
+
+- CPU 按所有逻辑处理器的忙碌时间占比计算。每 250 毫秒读取整机与各核心，每约一秒批量更新进程。进程按 PID 和创建时间匹配，新进程需要两个样本。
+- GPU 每 500 毫秒用同一组 Windows 性能计数器批量读取负载和内存，按显卡标识匹配硬件。点击 GPU 卡片右上角的编号切换显卡。每张卡独立保留历史，进程、显存和引擎同时切换。热插拔显卡后请重新进入该页。
+- GPU 利用率取最忙引擎的读数。专用显存容量取自 DXGI，共享内存指显卡使用的系统内存。进程可能共用分配，逐行相加可能超过整卡用量。尚无有效读数时显示「—」。驱动缺少计数器时，CPU 数据仍可独立刷新。
+- 两个采集线程各自最多保留一份待读取结果。冻结、最小化或离开页面时停止采集。界面只绘制当前可见的进程行。
+
+## 管理员模式
+
+普通权限下，首页、内存分析和实时性能页右上方有「管理员模式」。点击后由 Windows 请求授权，成功后重新打开当前页面，原窗口关闭。未保存的扫描会话、基线和曲线会重置。取消时保持原窗口。已具有管理员权限时按钮隐藏。
+
+设置中的「默认以管理员身份启动」初始关闭，打开后从下次启动桌面程序起生效。取消授权仍可以普通权限继续使用。命令行扫描和独立 MCP 服务不受这个开关影响。
 
 ## 切换磁盘图表
 
@@ -132,6 +147,43 @@ Copy-Item target-cli\release\squirreldisk.exe target\release\squirreldisk.com
 Linux 和 macOS 可运行 `./target/release/squirreldisk` 打开界面，或用 `./target/release/squirreldisk scan ./src --fresh` 输出目录用量。仅需命令行时，加上 `--no-default-features` 构建即可。
 
 首次构建可能联网下载依赖。程序本身不检查新版本。更新时请在本仓库拉取代码、重新构建并手动替换旧文件。
+
+### 后台检查 egui 界面
+
+在仓库根目录运行 [visual-test.ps1](scripts/visual-test.ps1)。它用 [egui_kittest](https://docs.rs/egui_kittest/0.36.2/egui_kittest/) 调用桌面程序的同一套界面代码，把输入事件交给测试上下文，用 wgpu 离屏渲染 PNG。测试不会启动桌面窗口、移动系统鼠标或要求前台焦点。第一次运行会编译可选的 `visual-tests` 依赖。
+
+```powershell
+.\scripts\visual-test.ps1
+.\scripts\visual-test.ps1 -Scene memory,memory-filter
+.\scripts\visual-test.ps1 -Scene performance,performance-adapter,performance-frozen,admin-settings
+.\scripts\visual-test.ps1 -LivePerformance
+.\scripts\visual-test.ps1 -Scene home,settings -Size 860x560 -Scale 1.5 -Language en -Theme Paper
+```
+
+| 场景 | 检查内容 |
+| --- | --- |
+| `home`、`settings` | 首页、点击齿轮、用 Esc 关闭设置 |
+| `dupes`、`sunburst`、`treemap` | 模拟查重结果、点击扫描、等待旭日图稳定、切换树状图 |
+| `memory`、`memory-detail`、`memory-error` | Windows 内存趋势、点击私有驻留进入明细、刷新失败后保留数据 |
+| `memory-filter`、`memory-empty` | Windows 内存页按 Ctrl+F 搜索，分别验证匹配两条和零条记录 |
+| `performance`、`performance-adapter`、`performance-frozen` | 进入性能页，按 GPU 和显存排序，切换适配器，冻结后按空格继续 |
+| `performance-loading`、`performance-empty`、`performance-error` | 检查预热、无匹配项、显卡读数出错时的 CPU 展示和重试入口 |
+| `admin-settings`、`admin-cancel`、`admin-elevated` | 切换启动偏好，检查序列化，模拟取消和成功提权，不调用系统授权窗口 |
+
+两个实机场景需显式选择，只允许 Capture 模式。`-Scene admin-native` 读取运行测试的 Windows 进程令牌，核对按钮是否可见。`-LivePerformance` 使用真实采集线程约 9 秒，需要可用的 GPU 计数器。控制台显示采样间隔、耗时和线程累计 CPU 时间，截图隐藏进程名。线程开销按全部逻辑处理器归一化，排除首次初始化和绘图，短时间读数受系统计时精度影响。
+
+默认运行全部场景，使用简体中文、Hazelnut 主题和 1180×760 逻辑尺寸。`-Scale` 控制每个逻辑点的像素数。截图写到 `target/visual-tests/current/`，按系统、语言、主题、尺寸和缩放分目录。再次运行只覆盖所选场景。
+
+需要检查回归时，在改动前确认画面并建立本地基准，改动后用相同参数比对。
+
+```powershell
+.\scripts\visual-test.ps1 -Mode Update -Scene memory,settings
+.\scripts\visual-test.ps1 -Mode Check  -Scene memory,settings
+```
+
+`Check` 缺少基准或发现超出容差的变化时会失败。到 `target/visual-tests/baseline/` 查看基准、`*.new.png` 和同尺寸变化的 `*.diff.png`。只有 `Update` 会换掉基准。基准保存在本机，`cargo clean` 会清除它。比对时保持系统字体和渲染环境一致。
+
+磁盘、重复文件和进程都使用固定样本。测试依赖可用的 wgpu 适配器，旭日图走应用的 CPU 绘制路径。原生文件选择器、窗口定位和 OpenGL 着色器效果需要单独验证。扩展场景时，在 [src/visual.rs](src/visual.rs) 注册名称，用控件 ID 触发操作，断言状态后调用 `shots.save`。涉及外部程序或系统数据时，为新操作提供模拟数据。
 
 ## 配置与维护
 

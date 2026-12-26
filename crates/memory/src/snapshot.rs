@@ -119,6 +119,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Build an indexed offline sample without querying Windows.
+    #[cfg(feature = "fixtures")]
+    pub fn fixture(system: System, rows: Vec<Process>) -> Self {
+        let mut sample = Self::assemble("fixture".into(), system, rows, 0, Instant::now());
+        sample.info.finished_unix_ms = 2;
+        sample.info.elapsed_us = 2_000;
+        sample
+    }
+
     pub fn capture(redact: bool) -> Result<Self, String> {
         static SEQ: AtomicU64 = AtomicU64::new(1);
         let start = Instant::now();

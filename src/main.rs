@@ -27,6 +27,8 @@ mod sound;
 mod ui;
 #[cfg(feature = "gui")]
 mod watch;
+#[cfg(all(test, feature = "visual-tests"))]
+mod visual;
 
 fn main() {
     // Invoked by ssh as SSH_ASKPASS helper: answer the prompt and leave.
@@ -152,6 +154,14 @@ fn detach_from_terminal(args: &[String]) {
 #[cfg(feature = "gui")]
 fn run_gui(folder: Option<std::path::PathBuf>) {
     use eframe::egui;
+    #[cfg(windows)]
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    let launch_error = match ui::admin::startup(&args, folder.as_deref()) {
+        Ok(true) => return,
+        Ok(false) => None,
+        Err(e) => Some(e),
+    };
     let icon = app_icon();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("OsMCP · SquirrelDisk")
@@ -170,13 +180,32 @@ fn run_gui(folder: Option<std::path::PathBuf>) {
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     }
     // centred at the default size; the app then sizes it to the screen
-    let options = eframe::NativeOptions { viewport, multisampling: 0, centered: true, ..Default::default() };
+    #[cfg(windows)]
+    let placement = ui::admin::placement(&args);
+    #[cfg(windows)]
+    if let Some((pos, size, maximized)) = placement {
+        viewport = viewport.with_position(pos).with_inner_size(size).with_maximized(maximized);
+    }
+    #[cfg(windows)]
+    let centered = placement.is_none();
+    #[cfg(not(windows))]
+    let centered = true;
+    let options = eframe::NativeOptions { viewport, multisampling: 0, centered, ..Default::default() };
     if let Err(e) = eframe::run_native("SquirrelDisk", options, Box::new(|cc| {
         let mut app = ui::app::App::new(cc);
         app.open_at_start = folder;
         #[cfg(windows)]
-        if std::env::args().nth(1).as_deref() == Some("--memory") {
-            app.screen = ui::app::Screen::Memory;
+        {
+            if placement.is_some() { app.placing = u8::MAX; }
+            if let Some(e) = launch_error { app.elevation_error(e); }
+            match ui::admin::route(&args) {
+                "--performance" => app.screen = ui::app::Screen::Performance,
+                "" => {}
+                route => {
+                    app.memory = Some(ui::memory::MemoryView::resume(route, args.iter().any(|v| v=="--redact")));
+                    app.screen = ui::app::Screen::Memory;
+                }
+            }
         }
         Ok(Box::new(app))
     })) {

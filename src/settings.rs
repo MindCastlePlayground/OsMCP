@@ -76,6 +76,8 @@ pub struct Settings {
     pub chart_style: String,
     /// The memory cards share their own "trend", "pie" or "donut" mode.
     pub memory_chart: String,
+    #[cfg(windows)]
+    pub start_as_admin: bool,
     pub watch_fs: bool,
     pub ssh_history: Vec<String>,
     pub backup_folder: Option<String>,
@@ -95,6 +97,8 @@ impl Default for Settings {
             rings: 6,
             chart_style: "sunburst".into(),
             memory_chart: "trend".into(),
+            #[cfg(windows)]
+            start_as_admin: false,
             watch_fs: true,
             ssh_history: Vec::new(),
             backup_folder: None,
@@ -117,16 +121,17 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        let _ = self.try_save();
+    }
+
+    pub fn try_save(&self) -> std::io::Result<()> {
         if crate::scan::demo::enabled() {
-            return; // demo recordings must not touch the user's settings
+            return Ok(()); // demo recordings must not touch the user's settings
         }
-        if let Some(p) = Self::path() {
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            if let Ok(s) = serde_json::to_string_pretty(self) {
-                let _ = std::fs::write(p, s);
-            }
+        let p = Self::path().ok_or_else(|| std::io::Error::other("Settings path is unavailable"))?;
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
         }
+        std::fs::write(p, serde_json::to_string_pretty(self)?)
     }
 }

@@ -50,13 +50,23 @@ impl App {
             });
             p.image(tex.id(), logo, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             p.text(Pos2::new(x0 + 58.0, y + 8.0), Align2::LEFT_TOP, "SquirrelDisk Local", widgets::brand(26.0), theme.text);
-            p.text(Pos2::new(x0 + 59.0, y + 40.0), Align2::LEFT_TOP, tr("See what's using your disk space, and clean it up safely."), font(13.0), theme.text_dim);
+            #[cfg(windows)]
+            let subtitle = super::memory::local("磁盘空间、内存与硬件性能", "Disk space, memory and performance");
+            #[cfg(not(windows))]
+            let subtitle = tr("See what's using your disk space, and clean it up safely.");
+            p.text(Pos2::new(x0 + 59.0, y + 40.0), Align2::LEFT_TOP, subtitle, font(13.0), theme.text_dim);
         }
         #[cfg(windows)]
         {
-            let label = super::memory::local("内存分析", "Memory");
-            let rect = Rect::from_center_size(Pos2::new(x0 + w - 102.0, y + 26.0), Vec2::new(108.0, 36.0));
-            if widgets::button(ui, rect, Id::new("memory"), label, None, BtnStyle::Primary, &theme).clicked()
+            use super::memory::local;
+            let control = |dx, width| Rect::from_min_size(Pos2::new(x0 + w - dx, y + 8.), Vec2::new(width, 36.));
+            self.admin_button(ui, control(422., 130.));
+            if widgets::button(ui, control(282., 122.), Id::new("performance"), local("实时性能", "Performance"), Some(Icon::Trend), BtnStyle::Primary, &theme)
+                .on_hover_text(local("CPU、GPU 和显存  ·  Ctrl+P", "CPU, GPU and VRAM  ·  Ctrl+P")).clicked()
+                || (self.modal.is_none() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P))) {
+                self.screen = Screen::Performance;
+            }
+            if widgets::button(ui, control(150., 104.), Id::new("memory"), local("内存分析", "Memory"), None, BtnStyle::Subtle, &theme).clicked()
                 || (self.modal.is_none() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::M))) {
                 self.screen = Screen::Memory;
             }

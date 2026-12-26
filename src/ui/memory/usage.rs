@@ -89,7 +89,7 @@ pub(super) struct AppName<'a> {
 }
 
 impl Usage {
-    fn new(sys: System, parts: deep::SystemParts, rows: &[Process]) -> Self {
+    pub(super) fn new(sys: System, parts: deep::SystemParts, rows: &[Process]) -> Self {
         let mut apps = BTreeMap::<String, Application>::new();
         for p in rows.iter().filter(|p| !p.name.is_empty()) {
             let a = apps

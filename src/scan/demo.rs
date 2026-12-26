@@ -9,6 +9,10 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 pub fn enabled() -> bool {
+    #[cfg(all(test, feature = "visual-tests"))]
+    if crate::visual::running() {
+        return true;
+    }
     std::env::var_os("MARKETING_DEMO").is_some()
 }
 
@@ -216,6 +220,17 @@ pub fn template(name: &str, mount: &str) -> Tree {
 /// composes itself live.
 pub fn start(name: String, mount: String) -> ScanHandle {
     let progress = Arc::new(Progress::default());
+    #[cfg(all(test, feature = "visual-tests"))]
+    if crate::visual::running() {
+        // Use the same tree as the recording, without the playback thread and wall-clock delays.
+        let tree = template(&name, &mount);
+        let root = tree.get(tree.root);
+        progress.bytes.store(root.size, Ordering::Relaxed);
+        progress.files.store(root.files.into(), Ordering::Relaxed);
+        progress.set_status("Scanned in 5.9s");
+        progress.done.store(true, Ordering::Relaxed);
+        return ScanHandle { tree: Arc::new(RwLock::new(tree)), progress };
+    }
     let tree = Arc::new(RwLock::new(Tree::new(&mount, &name, Source::Demo)));
     let (t, p) = (tree.clone(), progress.clone());
     std::thread::spawn(move || {
