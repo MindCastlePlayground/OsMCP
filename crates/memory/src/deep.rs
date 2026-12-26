@@ -1,7 +1,7 @@
 //! Bounded, read-only Windows memory inspection. No target memory is read.
 
 use std::ffi::c_void;
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -12,6 +12,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA,
     ERROR_INVALID_PARAMETER as WIN32_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::MINIDUMP_SYSTEM_PERFORMANCE_INFORMATION;
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, MEM_RESERVE, MEMORY_BASIC_INFORMATION,
     VirtualQueryEx,
@@ -130,6 +131,17 @@ pub struct SystemDetail {
     /// No stable, documented compressed-store count is available here.
     pub compressed_bytes: Option<u64>,
     pub compression_reason: Option<String>,
+}
+
+/// System-wide memory counters, in bytes. An unavailable counter is `None`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemParts {
+    pub resident_paged_pool_bytes: Option<u64>,
+    pub resident_cache_bytes: Option<u64>,
+    pub resident_driver_bytes: Option<u64>,
+    pub resident_code_bytes: Option<u64>,
+    pub modified_bytes: Option<u64>,
+    pub shared_commit_bytes: Option<u64>,
 }
 
 struct ProcessHandle(HANDLE);
@@ -555,6 +567,76 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+// SystemPerformanceInformation (2) shares its prefix with the minidump
+// performance structure. The native structure can grow across Windows versions.
+fn decode_system_performance(bytes: &[u8], page_size: u64) -> Option<SystemParts> {
+    use MINIDUMP_SYSTEM_PERFORMANCE_INFORMATION as Performance;
+
+    if page_size == 0
+        || bytes.len() < offset_of!(Performance, SharedCommittedPages) + size_of::<u64>()
+    {
+        return None;
+    }
+    let pages32 = |offset: usize| {
+        let data: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
+        u64::from(u32::from_ne_bytes(data)).checked_mul(page_size)
+    };
+    let pages64 = |offset: usize| {
+        let data: [u8; 8] = bytes.get(offset..offset + 8)?.try_into().ok()?;
+        u64::from_ne_bytes(data).checked_mul(page_size)
+    };
+    Some(SystemParts {
+        resident_paged_pool_bytes: pages32(offset_of!(Performance, ResidentPagedPoolPage)),
+        resident_cache_bytes: pages32(offset_of!(Performance, ResidentSystemCachePage)),
+        resident_driver_bytes: pages32(offset_of!(Performance, ResidentSystemDriverPage)),
+        resident_code_bytes: pages32(offset_of!(Performance, ResidentSystemCodePage)),
+        shared_commit_bytes: pages64(offset_of!(Performance, SharedCommittedPages)),
+        modified_bytes: None,
+    })
+}
+
+fn system_performance_parts(page_size: u64) -> Option<SystemParts> {
+    const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC0000004;
+    const STATUS_BUFFER_TOO_SMALL: u32 = 0xC0000023;
+    const MAX_BYTES: usize = 65_536;
+    // u64 storage provides native alignment for the kernel output.
+    let mut words = vec![0u64; 512];
+    for _ in 0..3 {
+        let capacity = words.len() * size_of::<u64>();
+        let mut returned = 0;
+        let status = unsafe {
+            NtQuerySystemInformation(2, words.as_mut_ptr().cast(), capacity as u32, &mut returned)
+        };
+        if status >= 0 {
+            let length = returned as usize;
+            if length == 0 || length > capacity {
+                return None;
+            }
+            // Only the returned bytes may be decoded.
+            let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), length) };
+            return decode_system_performance(bytes, page_size);
+        }
+        if !matches!(
+            status as u32,
+            STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_TOO_SMALL
+        ) || returned as usize <= capacity
+            || returned as usize > MAX_BYTES
+        {
+            return None;
+        }
+        words.resize((returned as usize).div_ceil(size_of::<u64>()), 0);
+    }
+    None
+}
+
+/// Read system-wide resident and commit counters and the modified page list.
+pub fn system_parts() -> SystemParts {
+    let detail = system_detail();
+    let mut parts = system_performance_parts(detail.page_size_bytes).unwrap_or_default();
+    parts.modified_bytes = detail.lists.map(|lists| lists.modified_bytes);
+    parts
+}
+
 /// Read system page lists. Failure and unsupported compression remain explicit.
 pub fn system_detail() -> SystemDetail {
     let page_size = system_info().dwPageSize as u64;
@@ -615,6 +697,32 @@ pub fn system_detail() -> SystemDetail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_performance_decodes_only_complete_native_prefix() {
+        use MINIDUMP_SYSTEM_PERFORMANCE_INFORMATION as Performance;
+
+        let mut bytes = vec![0u8; size_of::<Performance>() + 32];
+        for (offset, pages) in [
+            (offset_of!(Performance, ResidentPagedPoolPage), 123u32),
+            (offset_of!(Performance, ResidentSystemCachePage), 456),
+            (offset_of!(Performance, ResidentSystemDriverPage), 7),
+            (offset_of!(Performance, ResidentSystemCodePage), 0),
+        ] {
+            bytes[offset..offset + 4].copy_from_slice(&pages.to_ne_bytes());
+        }
+        let shared = offset_of!(Performance, SharedCommittedPages);
+        bytes[shared..shared + 8].copy_from_slice(&789u64.to_ne_bytes());
+        assert!(decode_system_performance(&bytes[..shared + 7], 4096).is_none());
+        assert!(decode_system_performance(&bytes, 0).is_none());
+        let parts = decode_system_performance(&bytes, 4096).unwrap();
+        assert_eq!(parts.resident_paged_pool_bytes, Some(123 * 4096));
+        assert_eq!(parts.resident_cache_bytes, Some(456 * 4096));
+        assert_eq!(parts.resident_driver_bytes, Some(7 * 4096));
+        assert_eq!(parts.resident_code_bytes, Some(0));
+        assert_eq!(parts.shared_commit_bytes, Some(789 * 4096));
+        assert!(parts.modified_bytes.is_none());
+    }
 
     fn self_created() -> i64 {
         let raw = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, std::process::id()) };

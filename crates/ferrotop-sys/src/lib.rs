@@ -7,3 +7,4 @@ pub mod hardware;
 mod ntapi;
 pub mod process;
 pub use error::{Error, Result};
+pub mod pool;

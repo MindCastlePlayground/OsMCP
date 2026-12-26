@@ -310,6 +310,10 @@ impl ServerHandler for Server {
     }
 }
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().skip(1).eq(["--physical-pages"]) {
+        println!("{}", serde_json::to_string(&osmcp_memory::pages::capture()?)?);
+        return Ok(());
+    }
     let (mut redact, mut observe, mut once) = (false, false, false);
     for flag in std::env::args().skip(1) {
         match flag.as_str() {
@@ -323,7 +327,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "-h" | "--help" => {
                 println!(
-                    "memory-mcp [--stdio | --once] [--redact] [--observe]\nDefault: on-demand stdio MCP. --once prints one JSON overview. --redact removes executable names. --observe records up to 600 samples at 1 Hz."
+                    "memory-mcp [--stdio | --once] [--redact] [--observe]\nDefault: on-demand stdio MCP. --once prints one JSON overview. --redact removes executable names. --observe records up to 600 samples at 1 Hz.\nmemory-mcp --physical-pages prints one aggregate physical page report (requires Windows profiling rights)."
                 );
                 return Ok(());
             }

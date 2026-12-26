@@ -45,6 +45,29 @@ fn change(a: u64, b: u64) -> i64 {
     b as i64 - a as i64
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum ProcessChange {
+    Matched(Delta),
+    New,
+    Incomparable,
+}
+
+impl Snapshot {
+    /// A reused PID with known creation times represents a new process.
+    pub fn change_to(&self, p: &Process) -> ProcessChange {
+        if p.created <= 0 {
+            return ProcessChange::Incomparable;
+        }
+        match self.by_pid(p.pid) {
+            Some(old) if old.created <= 0 => ProcessChange::Incomparable,
+            Some(old) if old.created == p.created => {
+                ProcessChange::Matched(Delta::between(old, p).unwrap())
+            }
+            _ => ProcessChange::New,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Change {
     pub process_ref: String,
@@ -82,23 +105,17 @@ pub fn compare(a: &Snapshot, b: &Snapshot, limit: usize) -> Result<Diff, String>
     let mut exited_refs = Vec::new();
     let mut incomparable_refs = Vec::new();
     for p in &b.rows {
-        if p.created <= 0 {
-            incomparable_refs.push(b.process_ref(p));
-            continue;
-        }
-        if let Some(prev) = a.by_key(p.key()) {
-            changes.push((p, Delta::between(prev, p).unwrap()));
-        } else if a.rows.iter().any(|q| q.pid == p.pid && q.created <= 0) {
-            incomparable_refs.push(b.process_ref(p));
-        } else {
-            new_refs.push(b.process_ref(p))
+        match a.change_to(p) {
+            ProcessChange::Matched(d) => changes.push((p, d)),
+            ProcessChange::Incomparable => incomparable_refs.push(b.process_ref(p)),
+            ProcessChange::New => new_refs.push(b.process_ref(p)),
         }
     }
     for p in &a.rows {
         if p.created <= 0 {
             incomparable_refs.push(a.process_ref(p))
         } else if b.by_key(p.key()).is_none() {
-            if b.rows.iter().any(|q| q.pid == p.pid && q.created <= 0) {
+            if b.by_pid(p.pid).is_some_and(|q| q.created <= 0) {
                 incomparable_refs.push(a.process_ref(p))
             } else {
                 exited_refs.push(a.process_ref(p))
@@ -181,6 +198,35 @@ mod tests {
             0,
             std::time::Instant::now(),
         )
+    }
+    #[test]
+    fn classifies_process_identity() {
+        let a = frame("a", vec![p(1, 10, 20), p(2, 0, 30)]);
+        match a.change_to(&p(1, 10, 25)) {
+            ProcessChange::Matched(d) => assert_eq!(d.private_commit_bytes, 5),
+            other => panic!("expected matched, got {other:?}"),
+        }
+        assert!(matches!(a.change_to(&p(1, 11, 25)), ProcessChange::New));
+        assert!(matches!(a.change_to(&p(3, 12, 25)), ProcessChange::New));
+        assert!(matches!(
+            a.change_to(&p(1, 0, 25)),
+            ProcessChange::Incomparable
+        ));
+        assert!(matches!(
+            a.change_to(&p(2, 12, 25)),
+            ProcessChange::Incomparable
+        ));
+    }
+    #[test]
+    fn missing_identity_on_either_side_keeps_both_refs_incomparable() {
+        let a = frame("a", vec![p(1, 10, 20), p(2, 0, 30)]);
+        let b = frame("b", vec![p(1, 0, 25), p(2, 12, 35)]);
+        let d = compare(&a, &b, 10).unwrap();
+        assert_eq!(
+            (d.matched, d.new_count, d.exited_count, d.incomparable_count),
+            (0, 0, 0, 4)
+        );
+        assert_eq!(d.incomparable_refs, ["b/1", "b/2", "a/1", "a/2"]);
     }
     #[test]
     fn a_release_stays_visible_when_growth_fills_the_page() {

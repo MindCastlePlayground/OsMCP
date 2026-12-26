@@ -1,7 +1,12 @@
 //! On-demand, read-only memory view. Sampling never blocks an egui frame.
+mod breakdown;
 mod catalog;
 mod guide;
 mod location;
+mod tags;
+mod usage;
+
+use usage::{Sample, Source};
 
 use super::{
     app::{App, Screen},
@@ -9,7 +14,7 @@ use super::{
     widgets::{self, bold, cr, font, BtnStyle, Icon},
 };
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, Sense, Stroke, Ui};
-use osmcp_memory::{deep, Delta, Identity, Metric, Process, Snapshot, System};
+use osmcp_memory::{deep, Identity, Metric, Process, ProcessChange, Snapshot, System};
 use std::{
     cmp::Reverse,
     collections::VecDeque,
@@ -54,6 +59,50 @@ fn signed(n: i64) -> String {
         size(n.unsigned_abs())
     )
 }
+#[derive(Default)]
+struct PrivateTotals {
+    resident: u64,
+    commit: u64,
+}
+impl PrivateTotals {
+    fn from_rows(rows: &[Process]) -> Self {
+        Self {
+            resident: rows.iter().map(|p| p.private_ws_bytes).sum(),
+            commit: rows.iter().map(|p| p.private_commit_bytes).sum(),
+        }
+    }
+
+    fn comparison(&self, sys: System, commit: bool) -> (u64, i64) {
+        let (used, private) = if commit {
+            (sys.commit_used_bytes, self.commit)
+        } else {
+            (sys.physical_used(), self.resident)
+        };
+        (private, used as i64 - private as i64)
+    }
+}
+
+fn change_value(change: ProcessChange, p: &Process, metric: Metric) -> Option<i64> {
+    match change {
+        ProcessChange::Matched(d) => Some(match metric {
+            Metric::PrivateWs => d.private_ws_bytes,
+            Metric::PrivateCommit => d.private_commit_bytes,
+            Metric::Ws => d.ws_incl_shared_bytes,
+        }),
+        ProcessChange::New => Some(p.value(metric) as i64),
+        ProcessChange::Incomparable => None,
+    }
+}
+
+fn change_color(t: &Theme, change: ProcessChange, n: i64) -> Color32 {
+    match change {
+        ProcessChange::New => violet(t),
+        _ if n > 0 => warning(t),
+        _ if n < 0 => accent(t),
+        _ => t.text_dim,
+    }
+}
+
 fn label(ui: &Ui, x: f32, y: f32, s: impl AsRef<str>, sz: f32, c: Color32) {
     ui.painter()
         .text(pos2(x, y), Align2::LEFT_CENTER, s.as_ref(), font(sz), c);
@@ -132,13 +181,15 @@ fn poll<T>(job: &mut Pending<T>) -> Option<Result<T, String>> {
 
 #[derive(Default)]
 pub struct MemoryView {
-    current: Option<Arc<Snapshot>>,
-    baseline: Option<Arc<Snapshot>>,
+    current: Option<Arc<Sample>>,
+    baseline: Option<Arc<Sample>>,
+    breakdown: Option<breakdown::Panel>,
+    page_scan: breakdown::PageScan,
     redacted: bool,
     process_scripts: u32,
     location: location::Location,
     guides: guide::Observations,
-    pending: Pending<Snapshot>,
+    pending: Pending<Sample>,
     error: Option<String>,
     next: Option<Instant>,
     paused: bool,
@@ -149,7 +200,8 @@ pub struct MemoryView {
     order: Metric,
     indices: Vec<usize>,
     selected: Option<Identity>,
-    growth: bool,
+    growth: Option<Metric>,
+    change_peaks: [u64; 2],
     inspection: Pending<(deep::Verified, deep::Inspection)>,
     checked: Option<Identity>,
     details: Option<Check>,
@@ -229,28 +281,32 @@ impl MemoryView {
     pub(super) fn leave(&mut self) {
         // Drop unconsumed actions when the user leaves the memory page.
         self.location = location::Location::default();
+        self.breakdown = None;
     }
 
     fn step(&mut self, ui: &Ui) {
+        self.page_scan.poll();
         if let Some(r) = poll(&mut self.inspection) {
             self.details = Some(r)
         }
         if let Some(result) = poll(&mut self.pending) {
             match result {
-                Ok(s) if !self.paused || self.current.is_none() => {
+                Ok(sample) if !self.paused || self.current.is_none() => {
+                    let s = &sample.snapshot;
                     self.error = None;
                     self.series.push_back((s.at, s.info.system));
                     while self.series.len() > 600 {
                         self.series.pop_front();
                     }
                     if !self.redacted {
-                        self.guides.observe(self.current.as_deref(), &s);
+                        self.guides
+                            .observe(self.current.as_ref().map(|v| &v.snapshot), s);
                         self.process_scripts = s
                             .rows
                             .iter()
                             .fold(0, |bits, p| bits | crate::i18n::scripts_of(&p.name));
                     }
-                    self.current = Some(Arc::new(s));
+                    self.current = Some(Arc::new(sample));
                     self.sort();
                 }
                 Ok(_) => {}
@@ -263,7 +319,7 @@ impl MemoryView {
         let now = Instant::now();
         if self.pending.is_none() && self.next.is_none_or(|n| now >= n) {
             let hide = self.redacted;
-            self.pending = background(ui, move || Snapshot::capture(hide));
+            self.pending = background(ui, move || Sample::capture(hide));
             self.next = Some(now + Duration::from_secs(1));
         }
         ui.ctx().request_repaint_after(
@@ -274,7 +330,9 @@ impl MemoryView {
         );
     }
     fn sort(&mut self) {
-        let Some(s) = &self.current else { return };
+        let Some(s) = self.current.as_ref().map(|v| &v.snapshot) else {
+            return;
+        };
         let f = self.filter.trim().to_lowercase();
         let pid = f.parse::<u32>().ok();
         self.indices.clear();
@@ -296,16 +354,29 @@ impl MemoryView {
                 !self.only_high || high
             });
         }
-        if self.order != Metric::PrivateWs || self.growth {
+        let baseline = self.baseline.as_ref().map(|v| &v.snapshot);
+        if let Some(base) = baseline {
+            self.change_peaks = [0; 2];
+            for &i in &self.indices {
+                let p = &s.rows[i];
+                let change = base.change_to(p);
+                for (peak, metric) in self.change_peaks.iter_mut().zip(CHANGE_METRICS) {
+                    if let Some(n) = change_value(change, p, metric) {
+                        *peak = (*peak).max(n.unsigned_abs());
+                    }
+                }
+            }
+        }
+        if let (Some(metric), Some(base)) = (self.growth, baseline) {
+            self.indices.sort_by_cached_key(|&i| {
+                let p = &s.rows[i];
+                (Reverse(change_value(base.change_to(p), p, metric)), p.key())
+            });
+        } else if self.order != Metric::PrivateWs {
             self.indices.sort_unstable_by_key(|&i| {
                 let p = &s.rows[i];
-                let n = if self.growth {
-                    delta(self.baseline.as_deref(), p).map_or(i64::MIN, |d| d.private_commit_bytes)
-                } else {
-                    p.value(self.order) as i64
-                };
-                (Reverse(n), p.key())
-            })
+                (Reverse(p.value(self.order)), p.key())
+            });
         }
         if self
             .selected
@@ -325,13 +396,22 @@ impl MemoryView {
             ui,
             rect(x, y, 94., 32.),
             "disk",
-            local("‹  磁盘", "‹  Disks"),
+            if self.breakdown.is_some() {
+                local("‹  进程", "‹  Processes")
+            } else {
+                local("‹  磁盘", "‹  Disks")
+            },
             false,
             t,
         )
         .clicked()
+            || (active
+                && self.breakdown.is_some()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)))
         {
-            return true;
+            if self.breakdown.take().is_none() {
+                return true;
+            }
         }
         title(
             ui,
@@ -359,9 +439,9 @@ impl MemoryView {
                     y + 15.,
                     format!(
                         "{} {}   /   {:.1} ms",
-                        s.rows.len(),
+                        s.snapshot.rows.len(),
                         local("进程", "processes"),
-                        s.info.elapsed_us as f64 / 1000.
+                        s.snapshot.info.elapsed_us as f64 / 1000.
                     ),
                     12.,
                     t.text_dim,
@@ -381,17 +461,18 @@ impl MemoryView {
                 t,
             ).on_hover_text(if pinned {
                 local(
-                    "移除对照快照，隐藏提交和驻留变化。当前读数会保留。",
+                    "移除对照快照，隐藏进程、分项和应用变化。当前读数会保留。",
                     "Remove the comparison snapshot and hide memory changes. Keep the current readings.",
                 )
             } else {
                 local(
-                    "记住当前用量，方便之后查看各进程增加或释放了多少内存。\n列表按私有提交增量排序，选中进程还能查看私有驻留变化。",
-                    "Save current usage to see how much memory each process gains or releases.\nSort by private commit growth. Select a process to see its private working set change.",
+                    "记住当前快照，对比进程、差值分项和应用的用量变化。\n进程默认按提交变化排序，新增进程按当前全额计入。",
+                    "Compare processes, system components and applications with this snapshot. New processes count at their full size.",
                 )
             }).clicked() {
                 self.baseline = if pinned { None } else { Some(s.clone()) };
-                self.growth = !pinned;
+                self.page_scan.pin(!pinned);
+                self.growth = (!pinned).then_some(Metric::PrivateCommit);
                 self.sort();
             }
             if button(
@@ -451,7 +532,7 @@ impl MemoryView {
             }
             return false;
         };
-        let ch = (r.height() * 0.209).clamp(142., 174.);
+        let ch = (r.height() * 0.209).clamp(142., 174.) + 27.;
         let gap = 14.;
         let cw = (w - gap) / 2.;
         for (i, commit) in [false, true].into_iter().enumerate() {
@@ -467,11 +548,32 @@ impl MemoryView {
         top += ch + gap;
         let side = (w * 0.285).clamp(255., 370.);
         let h = (r.bottom() - top - pad).max(140.);
-        self.table(ui, rect(x, top, w - side - gap, h), t, &s, active);
-        self.sidebar(ui, rect(end - side, top, side, h), t, &s);
+        if let Some(panel) = &mut self.breakdown {
+            panel.show(
+                ui,
+                rect(x, top, w, h),
+                t,
+                &s.usage,
+                self.baseline.as_ref().map(|v| &v.usage),
+                self.redacted,
+                &mut self.page_scan,
+            );
+        } else {
+            self.table(ui, rect(x, top, w - side - gap, h), t, &s.snapshot, active);
+            self.sidebar(ui, rect(end - side, top, side, h), t, &s.snapshot);
+        }
         false
     }
-    fn chart(&self, ui: &mut Ui, r: Rect, t: &Theme, commit: bool, s: &Snapshot, chart: &str) {
+    fn chart(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        t: &Theme,
+        commit: bool,
+        sample: &Sample,
+        chart: &str,
+    ) {
+        let s = &sample.snapshot;
         let p = ui.painter();
         p.rect_filled(r, cr(14.), t.surface);
         let sys = s.info.system;
@@ -502,7 +604,7 @@ impl MemoryView {
         if chart != "donut" {
             value(ui, end, y, format!("{:.1}%", 100. * pct), 15., color);
         }
-        let base = r.bottom() - 20.;
+        let base = r.bottom() - 47.;
         let num = if r.width() < 460. { 22. } else { 27. };
         title(ui, x, y + 34., size(used), num, t.text);
         label(
@@ -535,9 +637,111 @@ impl MemoryView {
             14.,
             color,
         );
+        let (private, gap) = sample.usage.totals.comparison(sys, commit);
+        let footer = r.bottom() - 19.;
+        let caption = if commit {
+            local("私有提交合计", "Private commit")
+        } else {
+            local("私有驻留合计", "Private WS")
+        };
+        let mid = x + (end - x) * 0.5;
+        line(ui, x, end, footer - 14., t.stroke);
+        for is_gap in [false, true] {
+            let (left, right) = if is_gap {
+                (mid + 9., end)
+            } else {
+                (x, mid - 9.)
+            };
+            let response = ui
+                .interact(
+                    rect(left - 6., footer - 12., right - left + 12., 24.),
+                    Id::new(("memory-detail", commit, is_gap)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let selected = self
+                .breakdown
+                .as_ref()
+                .is_some_and(|v| v.commit == commit && (v.source != Source::Private) == is_gap);
+            if selected || response.hovered() || response.has_focus() {
+                p.rect_filled(
+                    response.rect,
+                    cr(6.),
+                    with_alpha(c, if selected { 0.16 } else { 0.09 }),
+                );
+            }
+            label(
+                ui,
+                left,
+                footer,
+                if is_gap {
+                    local("差值", "Gap")
+                } else {
+                    caption
+                },
+                12.,
+                if selected { c } else { t.text_dim },
+            );
+            value(
+                ui,
+                right - 14.,
+                footer,
+                if is_gap { signed(gap) } else { size(private) },
+                12.5,
+                if is_gap { c } else { t.text },
+            );
+            widgets::draw_icon(
+                p,
+                Icon::Forward,
+                Rect::from_center_size(pos2(right - 4., footer), vec2(11., 11.)),
+                c,
+            );
+            if response.clicked() {
+                self.breakdown = Some(breakdown::Panel::new(commit, is_gap));
+            }
+            if !is_gap {
+                response.on_hover_text(local(
+                    "按程序名称合并进程，查看各应用的私有用量和占比。",
+                    "View private usage and share by executable name.",
+                ));
+                continue;
+            }
+            response.on_hover_ui(|ui| {
+            ui.set_max_width(330.);
+            ui.strong(if commit {
+                local("系统提交量 − 全部进程私有提交", "System commit − all private commit")
+            } else {
+                local("已用物理内存 − 全部进程私有驻留", "Used RAM − all private working sets")
+            });
+            ui.label(format!("{} − {} ≈ {}", size(used), size(private), signed(gap)));
+            ui.label(if commit {
+                local(
+                    "差值包括内核和共享提交等。提交量不等于实际驻留的物理内存。",
+                    "The gap includes kernel and shared commitments. Committed memory need not be resident.",
+                )
+            } else {
+                local(
+                    "差值包括内核、共享驻留页和部分缓存等。待机页已计入可用内存。",
+                    "The gap includes kernel memory, shared resident pages and some cache. Standby pages count as available.",
+                )
+            });
+            ui.label(local(
+                "差值按字节计算，显示时四舍五入。筛选不影响全机合计。",
+                "Calculated in bytes before rounding, across all processes in this snapshot regardless of filters.",
+            ));
+            if !commit && s.info.unverified_zero_count > 0 {
+                ui.label(format!(
+                    "{} {}",
+                    local("私有驻留为零、待核实的进程数", "Unverified private WS zeros"),
+                    s.info.unverified_zero_count
+                ));
+            }
+            ui.label(local("点击查看分项、未归属用量和变化。","Click to view components, the remainder and changes."));
+            });
+        }
         if matches!(chart, "pie" | "donut") {
             let donut = chart == "donut";
-            let radius = (r.height() - 44.) * 0.5;
+            let radius = (base - r.top() - 24.) * 0.5;
             let center = pos2(x + (end - x) * 0.68, r.top() + radius + 10.);
             let track = lerp_color(t.surface, t.text_dim, 0.26);
             let fraction = pct.clamp(0., 1.) as f32;
@@ -645,12 +849,17 @@ impl MemoryView {
         }
     }
 }
-fn delta(base: Option<&Snapshot>, p: &Process) -> Option<Delta> {
-    Delta::between(base?.by_key(p.key())?, p)
-}
+const CHANGE_METRICS: [Metric; 2] = [Metric::PrivateWs, Metric::PrivateCommit];
 
 fn column_help(ui: &mut Ui, metric: Metric, is_diff: bool, t: &Theme) {
     let (title, description) = match (metric, is_diff) {
+        (Metric::PrivateWs, true) => (
+            local("驻留变化 · 独占的物理内存增减了多少？", "Change in private working set"),
+            local(
+                "当前私有驻留减去基线值。正数表示增加，负数表示减少。已提交的内存可能尚未驻留。",
+                "Current private working set minus its baseline. Positive means growth, negative means a decrease. Committed memory may not be resident.",
+            ),
+        ),
         (_, true) => (
             local("提交变化 · 相比基线增减了多少？", "Change in private commit"),
             local(
@@ -684,7 +893,13 @@ fn column_help(ui: &mut Ui, metric: Metric, is_diff: bool, t: &Theme) {
     ui.spacing_mut().item_spacing.y = 5.;
     ui.label(egui::RichText::new(title).font(bold(14.)).color(accent(t)));
     ui.label(description);
-    if !is_diff {
+    if is_diff {
+        ui.separator();
+        ui.label(local(
+            "新增进程从零起算，按当前全额排序。横条长度按本列变化的绝对值比较。无法确认进程身份时显示「—」。",
+            "New processes start at zero and rank at their full size. Bars compare absolute changes in this column. A dash means identity is uncertain.",
+        ));
+    } else {
         ui.separator();
         ui.label(local(
             "例如，私有提交 200 MiB，私有驻留 80 MiB。\n加上可共享的 40 MiB，工作集是 120 MiB。",
@@ -754,22 +969,16 @@ impl MemoryView {
                 reset = true;
             }
         }
-        let delta_col = self.baseline.is_some();
-        let col = if wide { 116. } else { 96. };
-        let cols = [
+        let pinned = self.baseline.is_some();
+        let current_cols = [
             (Metric::PrivateWs, local("私有驻留", "Private WS")),
             (Metric::PrivateCommit, local("私有提交", "Commit")),
             (Metric::Ws, local("工作集", "WS")),
         ];
-        let num = if delta_col {
-            if wide {
-                4
-            } else {
-                3
-            }
-        } else {
-            3
-        };
+        let current_count = if pinned && !wide { 2 } else { 3 };
+        let change_count = if pinned { CHANGE_METRICS.len() } else { 0 };
+        let num = current_count + change_count;
+        let col = ((end - x - 146.) / num as f32).clamp(88., if wide { 116. } else { 96. });
         let name_end = end - col * num as f32;
         let top = y + 68.;
         label(
@@ -781,25 +990,34 @@ impl MemoryView {
             t.text_dim,
         );
         for i in 0..num {
-            let is_diff = delta_col && i == num - 1;
+            let is_diff = i >= current_count;
             let (metric, heading) = if is_diff {
-                (Metric::PrivateCommit, local("提交变化", "Δ Commit"))
+                let metric = CHANGE_METRICS[i - current_count];
+                let heading = if metric == Metric::PrivateWs {
+                    local("驻留变化", "Δ Private WS")
+                } else {
+                    local("提交变化", "Δ Commit")
+                };
+                (metric, heading)
             } else {
-                cols[i]
+                current_cols[i]
             };
             let right = name_end + (i + 1) as f32 * col;
-            let on = self.growth == is_diff && self.order == metric || is_diff && self.growth;
+            let on =
+                self.growth.is_some() == is_diff && self.growth.unwrap_or(self.order) == metric;
             let response = ui
                 .interact(
                     rect(right - col + 2., top - 13., col - 2., 26.),
-                    Id::new(("order", i)),
+                    Id::new(("order", metric, is_diff)),
                     Sense::click(),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_ui(|ui| column_help(ui, metric, is_diff, t));
             if response.clicked() {
-                self.order = metric;
-                self.growth = is_diff;
+                self.growth = is_diff.then_some(metric);
+                if !is_diff {
+                    self.order = metric;
+                }
                 reset = true;
             }
             let text = if on {
@@ -923,6 +1141,11 @@ impl MemoryView {
                     };
                     let guide = self.guides.get(q);
                     let high = guide.is_some_and(guide::Note::high);
+                    let change = self
+                        .baseline
+                        .as_ref()
+                        .map(|base| base.snapshot.change_to(q));
+                    let new = matches!(change, Some(ProcessChange::New));
                     let name_right = name_end - if high { 22. } else { 5. };
                     if high {
                         widgets::draw_icon(
@@ -945,8 +1168,21 @@ impl MemoryView {
                         bold(13.),
                         t.text,
                     );
+                    let mut pid_x = x;
+                    if new {
+                        let badge = rect(x, mid + 1.5, 34., 15.);
+                        clipped.rect_filled(badge, cr(4.), with_alpha(violet(t), 0.15));
+                        clipped.text(
+                            badge.center(),
+                            Align2::CENTER_CENTER,
+                            local("新增", "New"),
+                            bold(10.5),
+                            violet(t),
+                        );
+                        pid_x += 40.;
+                    }
                     clipped.text(
-                        pos2(x, mid + 9.),
+                        pos2(pid_x, mid + 9.),
                         Align2::LEFT_CENTER,
                         format!("PID  {}", q.pid),
                         font(10.8),
@@ -955,6 +1191,12 @@ impl MemoryView {
                     resp.on_hover_ui(|ui| {
                         ui.set_max_width(320.);
                         ui.strong(format!("{}   ·   PID {}", name, q.pid));
+                        if new {
+                            ui.label(local(
+                                "基线后新增，驻留和提交变化均按当前全额计算。",
+                                "New since baseline. Both changes count the full current values.",
+                            ));
+                        }
                         if let Some(guide) = guide {
                             if guide.high() {
                                 ui.label(local(
@@ -967,31 +1209,27 @@ impl MemoryView {
                     });
                     for i in 0..num {
                         let right = name_end + (i + 1) as f32 * col;
-                        if delta_col && i == num - 1 {
-                            let d =
-                                delta(self.baseline.as_deref(), q).map(|d| d.private_commit_bytes);
-                            let text = d.map(signed).unwrap_or_else(|| {
-                                if q.created > 0 {
-                                    local("新增", "New")
-                                } else {
-                                    "—"
+                        if i >= current_count {
+                            let j = i - current_count;
+                            let change = change.unwrap();
+                            if let Some(n) = change_value(change, q, CHANGE_METRICS[j]) {
+                                let c = change_color(t, change, n);
+                                value(ui, right, mid - 3., signed(n), 12., c);
+                                if n != 0 {
+                                    let ratio = n.unsigned_abs() as f32
+                                        / self.change_peaks[j].max(1) as f32;
+                                    let width = ((col - 24.) * ratio).max(1.);
+                                    ui.painter().rect_filled(
+                                        rect(right - width, mid + 9., width, 3.),
+                                        cr(2.),
+                                        c,
+                                    );
                                 }
-                                .into()
-                            });
-                            value(
-                                ui,
-                                right,
-                                mid,
-                                text,
-                                12.,
-                                match d {
-                                    Some(n) if n > 0 => t.warn,
-                                    Some(n) if n < 0 => accent(t),
-                                    _ => t.text_dim,
-                                },
-                            );
+                            } else {
+                                value(ui, right, mid, "—", 12., t.text_dim);
+                            }
                         } else {
-                            let metric = cols[i].0;
+                            let metric = current_cols[i].0;
                             let bar = metric == Metric::PrivateWs;
                             let txt = if bar && q.unverified_zero() {
                                 local("0 待核实", "0 ?").into()
@@ -1158,30 +1396,45 @@ impl MemoryView {
                             q.hard_faults.to_string(),
                             t.text,
                         );
-                        let d = delta(self.baseline.as_deref(), q);
-                        if let Some(d) = d {
-                            row(
-                                &mut y,
-                                local("提交变化", "Commit change"),
-                                signed(d.private_commit_bytes),
-                                t.warn,
-                            );
-                            row(
-                                &mut y,
-                                local("驻留变化", "Private WS Δ"),
-                                signed(d.private_ws_bytes),
-                                accent(t),
-                            );
+                        let change = self
+                            .baseline
+                            .as_ref()
+                            .map(|base| base.snapshot.change_to(q));
+                        if let Some(change) = change {
+                            for (metric, caption) in [
+                                (Metric::PrivateWs, local("驻留变化", "Private WS Δ")),
+                                (Metric::PrivateCommit, local("提交变化", "Commit change")),
+                            ] {
+                                if let Some(n) = change_value(change, q, metric) {
+                                    row(&mut y, caption, signed(n), change_color(t, change, n));
+                                } else {
+                                    row(&mut y, caption, "—".into(), t.text_dim);
+                                }
+                            }
                         }
-                        let tip = match d.map(|d| d.finding) {
+                        let tip = match change {
                             _ if q.unverified_zero() => {
                                 local("系统报告零值，建议复核", "Zero reported. Verify live.")
                             }
-                            Some("commit_growth_without_similar_residency") => local(
-                                "提交增长，私有驻留未同步增长",
-                                "Commit grew faster than RAM.",
+                            Some(ProcessChange::New) => local(
+                                "基线后新增，变化按当前全额计算",
+                                "New since baseline · full size",
                             ),
-                            Some("check_shared_mappings") => {
+                            Some(ProcessChange::Incomparable) => local(
+                                "进程身份不明，无法与基线比较",
+                                "Unknown identity · no comparison",
+                            ),
+                            Some(ProcessChange::Matched(d))
+                                if d.finding == "commit_growth_without_similar_residency" =>
+                            {
+                                local(
+                                    "提交增长，私有驻留未同步增长",
+                                    "Commit grew faster than RAM.",
+                                )
+                            }
+                            Some(ProcessChange::Matched(d))
+                                if d.finding == "check_shared_mappings" =>
+                            {
                                 local("工作集增长，建议查看共享页", "Check shared mappings.")
                             }
                             _ => local(
@@ -1320,7 +1573,10 @@ impl MemoryView {
                     y += 27.;
                     let sys = s.info.system;
                     for (k, v) in [
-                        (local("系统缓存", "Cache"), size(sys.cache_bytes)),
+                        (
+                            local("系统缓存（含待机）", "Cache incl. standby"),
+                            size(sys.cache_bytes),
+                        ),
                         (local("分页池", "Paged pool"), size(sys.paged_pool_bytes)),
                         (
                             local("非分页池", "Nonpaged pool"),
@@ -1338,5 +1594,63 @@ impl MemoryView {
                     ui.allocate_space(vec2(body.width() - 10., y - start));
                 });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaps_use_private_totals_and_preserve_negative_values() {
+        let rows = [
+            Process {
+                private_ws_bytes: 80,
+                private_commit_bytes: 200,
+                ws_incl_shared_bytes: 120,
+                ..Default::default()
+            },
+            Process {
+                private_ws_bytes: 30,
+                private_commit_bytes: 40,
+                ws_incl_shared_bytes: 70,
+                ..Default::default()
+            },
+        ];
+        let sys = System {
+            physical_total_bytes: 200,
+            physical_available_bytes: 60,
+            commit_used_bytes: 230,
+            ..Default::default()
+        };
+        let totals = PrivateTotals::from_rows(&rows);
+        assert_eq!(totals.comparison(sys, false), (110, 30));
+        assert_eq!(totals.comparison(sys, true), (240, -10));
+    }
+
+    #[test]
+    fn changes_rank_new_processes_at_full_size_and_unknowns_last() {
+        let current = Process {
+            pid: 1,
+            created: 1,
+            private_ws_bytes: 80,
+            private_commit_bytes: 200,
+            ..Default::default()
+        };
+        let old = Process {
+            private_ws_bytes: 100,
+            private_commit_bytes: 150,
+            ..current.clone()
+        };
+        let matched = ProcessChange::Matched(osmcp_memory::Delta::between(&old, &current).unwrap());
+        for (metric, expected) in [
+            (Metric::PrivateWs, [Some(80), Some(-20), None]),
+            (Metric::PrivateCommit, [Some(200), Some(50), None]),
+        ] {
+            let mut values = [matched, ProcessChange::Incomparable, ProcessChange::New]
+                .map(|change| change_value(change, &current, metric));
+            values.sort_by_key(|&value| Reverse(value));
+            assert_eq!(values, expected);
+        }
     }
 }

@@ -69,6 +69,11 @@ pub struct Process {
     pub private_ws_bytes: u64,
     pub ws_incl_shared_bytes: u64,
     pub private_commit_bytes: u64,
+    /// Kernel pool charges associated with this process, not a share of its working set.
+    #[serde(skip)]
+    pub paged_pool_bytes: u64,
+    #[serde(skip)]
+    pub nonpaged_pool_bytes: u64,
     pub peak_ws_bytes: u64,
     pub virtual_bytes: u64,
     pub page_faults: u32,
@@ -154,6 +159,8 @@ impl Snapshot {
                 private_ws_bytes: p.private_working_set,
                 ws_incl_shared_bytes: p.working_set,
                 private_commit_bytes: p.private_bytes,
+                paged_pool_bytes: p.paged_pool_bytes,
+                nonpaged_pool_bytes: p.nonpaged_pool_bytes,
                 peak_ws_bytes: p.peak_working_set,
                 virtual_bytes: p.virtual_size,
                 page_faults: p.page_faults,
@@ -213,10 +220,11 @@ impl Snapshot {
             + self.by_pid.capacity() * 32
             + 1024
     }
+    pub(crate) fn by_pid(&self, pid: u32) -> Option<&Process> {
+        self.by_pid.get(&pid).map(|&i| &self.rows[i])
+    }
     pub fn by_key(&self, k: Identity) -> Option<&Process> {
-        self.by_pid
-            .get(&k.0)
-            .map(|&i| &self.rows[i])
+        self.by_pid(k.0)
             .filter(|p| p.created > 0 && p.created == k.1)
     }
     pub fn parent(&self, p: &Process) -> Option<&Process> {
